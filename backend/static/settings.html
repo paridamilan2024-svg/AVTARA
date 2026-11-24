@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>AVTARA • Settings &amp; Team Directory</title>
+  <link rel="stylesheet" href="/static/avtara-shell.css" />
+  <style>
+    .provider-card { border:1px solid var(--border); border-radius:10px; padding:11px; text-align:center; cursor:pointer; background:var(--bg); }
+    .provider-card.selected { border:2px solid var(--ink); background:var(--card); }
+  </style>
+</head>
+<body>
+  <div class="main">
+    <div class="page">
+      <h1 style="font-size:21px;font-weight:600;margin:0 0 4px">Workspace Settings</h1>
+      <div class="sub" style="margin-bottom:18px">Manage your company's AI model, enrolled team faces &amp; voices, and subscription plan.</div>
+
+      <div class="card" style="margin-bottom:14px">
+        <div style="font-weight:600;margin-bottom:8px">1. AI Model Provider (Bring Your Own Key)</div>
+        <div class="grid-3" style="margin-bottom:10px">
+          <div class="provider-card" id="card-anthropic" onclick="pickProvider('anthropic','claude-sonnet-4-20250514')">
+            <strong>Claude</strong><div class="sub">Anthropic</div>
+          </div>
+          <div class="provider-card" id="card-openai" onclick="pickProvider('openai','gpt-4o-mini')">
+            <strong>ChatGPT</strong><div class="sub">OpenAI</div>
+          </div>
+          <div class="provider-card" id="card-gemini" onclick="pickProvider('gemini','gemini-3.5-flash-lite')">
+            <strong>Gemini</strong><div class="sub">Google</div>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div><label>Model</label><input id="aiModel" value="gemini-3.5-flash-lite" /></div>
+          <div><label>API Key (encrypted at rest)</label><input id="aiKey" type="password" placeholder="sk-ant-... / sk-... / AIza..." /></div>
+        </div>
+        <div style="margin-top:12px;display:flex;gap:10px;align-items:center">
+          <button class="btn-primary" onclick="saveAi()">Save Model</button>
+          <span class="sub" id="connTitle"></span>
+          <span class="sub" id="aiMsg"></span>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:14px">
+        <div style="font-weight:600;margin-bottom:4px">2. Auto-Detected Team Voices &amp; Faces</div>
+        <div class="sub" style="margin-bottom:10px">Alex automatically learns speaker names, voices, and camera faces from your meetings — no manual setup needed.</div>
+        <div id="faceList" style="display:flex;flex-wrap:wrap;gap:6px"></div>
+      </div>
+
+      <div class="card">
+        <div style="font-weight:600;margin-bottom:4px">3. Plan &amp; Organization</div>
+        <div class="sub" id="usageVal" style="margin-bottom:10px">Plan: FREE • 0 / 30 voice mins (once per user)</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px" id="planBtns">
+          <button id="plan-free" disabled title="30 mins free once per new user">Free Trial (30m once)</button>
+          <button id="plan-starter" onclick="setPlan('starter')">Starter (300m/mo)</button>
+          <button id="plan-pro" onclick="setPlan('pro')">Pro (2,000m/mo)</button>
+          <button id="plan-enterprise" onclick="setPlan('enterprise')">Enterprise (10,000m/mo)</button>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center">
+          <input id="newOrgName" placeholder="Create new company workspace…" onkeydown="if(event.key==='Enter')createOrg()" />
+          <button type="button" class="btn-primary" style="white-space:nowrap" onclick="createOrg()">+ Create Workspace</button>
+        </div>
+        <div class="sub" id="orgMsg" style="margin-top:6px"></div>
+      </div>
+    </div>
+  </div>
+
+<script src="/static/avtara-shell.js"></script>
+<script>
+let selectedProvider = 'gemini';
+
+function pickProvider(p, defaultModel) {
+  selectedProvider = p;
+  ['anthropic', 'openai', 'gemini'].forEach(x => document.getElementById('card-' + x).classList.toggle('selected', x === p));
+  document.getElementById('aiModel').value = defaultModel;
+}
+
+async function saveAi() {
+  const r = await fetch('/api/org/ai-config', {
+    method: 'POST', headers: AVTARA.headers(),
+    body: JSON.stringify({ provider: selectedProvider, model: document.getElementById('aiModel').value.trim(), api_key: document.getElementById('aiKey').value.trim() })
+  }).then(x => x.json());
+  document.getElementById('aiMsg').textContent = 'Saved';
+  document.getElementById('connTitle').textContent = `${r.provider} (${r.model})`;
+}
+
+async function loadFaces() {
+  const r = await fetch('/api/meetings/faces', { headers: AVTARA.headers() }).then(x => x.json());
+  const list = r.faces || [];
+  document.getElementById('faceList').innerHTML = list.length
+    ? list.map(f => `
+      <span class="pill" style="display:inline-flex;align-items:center;gap:6px">
+        👤 <strong>${f.person_name}</strong> (${f.role})
+        <span style="cursor:pointer" onclick="delFace(${f.id})">×</span>
+      </span>
+    `).join('')
+    : '<span class="sub">No speakers detected yet — join a meeting and Alex will auto-learn them.</span>';
+}
+
+async function delFace(id) {
+  await fetch(`/api/meetings/faces/${id}`, { method: 'DELETE', headers: AVTARA.headers() });
+  await loadFaces();
+}
+
+function renderPlan(u) {
+  document.getElementById('usageVal').textContent = `Plan: ${u.plan.toUpperCase()} • ${u.used_minutes} / ${u.limit_minutes} voice mins (${u.period || u.month})`;
+  ['free', 'starter', 'pro', 'enterprise'].forEach(p => {
+    const b = document.getElementById('plan-' + p);
+    if (b) b.classList.toggle('btn-primary', u.plan === p);
+  });
+  const sbText = document.getElementById('sbQuotaText');
+  const sbFill = document.getElementById('sbQuotaFill');
+  if (sbText) sbText.textContent = `${u.used_minutes} / ${u.limit_minutes}m`;
+  if (sbFill) sbFill.style.width = `${Math.min(100, Math.round((u.used_minutes / Math.max(1, u.limit_minutes)) * 100))}%`;
+}
+
+async function setPlan(plan) {
+  const r = await fetch('/api/org/plan', { method: 'POST', headers: AVTARA.headers(), body: JSON.stringify({ plan }) }).then(x => x.json());
+  if (r.usage) renderPlan(r.usage);
+}
+
+async function createOrg() {
+  const name = document.getElementById('newOrgName').value.trim();
+  const msg = document.getElementById('orgMsg');
+  if (!name) { msg.textContent = 'Enter a workspace name first.'; return; }
+  let ownerKey = localStorage.getItem('avtara_owner_key');
+  if (!ownerKey) {
+    ownerKey = 'user-' + Math.random().toString(36).slice(2, 10);
+    localStorage.setItem('avtara_owner_key', ownerKey);
+  }
+  const r = await fetch('/api/orgs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, owner_key: ownerKey })
+  }).then(x => x.json());
+  AVTARA.setOrgId(r.org.id);
+  location.reload();
+}
+
+(async () => {
+  await AVTARA.mountShell('settings');
+  const [ai, u] = await Promise.all([
+    fetch('/api/org/ai-config', { headers: AVTARA.headers() }).then(r => r.json()),
+    fetch('/api/org/usage', { headers: AVTARA.headers() }).then(r => r.json()),
+  ]);
+  pickProvider(ai.provider, ai.model);
+  document.getElementById('connTitle').textContent = `${ai.provider} (${ai.model})`;
+  renderPlan(u);
+  await loadFaces();
+})();
+</script>
+</body>
+</html>

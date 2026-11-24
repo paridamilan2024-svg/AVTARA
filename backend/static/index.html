@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>AVTARA • Enterprise Meeting Assistant</title>
+  <link rel="stylesheet" href="/static/avtara-shell.css" />
+</head>
+<body>
+  <div class="main">
+    <div class="page" style="justify-content:center">
+      <div style="text-align:center;margin-bottom:24px">
+        <canvas class="avtara-3d-orb" width="80" height="80"></canvas>
+        <h1 style="font-size:26px;font-weight:600;letter-spacing:-0.4px;margin:10px 0 6px">Good evening. Ready for your meeting?</h1>
+        <div class="sub">Paste a Google Meet, Zoom, or Teams link to send Alex in, or start a live session.</div>
+      </div>
+
+      <div class="composer">
+        <input id="homeMeetUrl" class="composer-input" placeholder='e.g. "Alex join https://meet.google.com/abc-defg-hij" or ask a question…' onkeydown="if(event.key==='Enter')goMeet()" />
+        <div class="composer-bar">
+          <span class="sub" style="font-size:12px">Sees faces &amp; shared screens • Multi-speaker voice</span>
+          <button class="btn-primary" style="padding:6px 14px" onclick="goMeet()">Send ↑</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script src="/static/avtara-shell.js"></script>
+<script>
+function goMeet() {
+  const u = document.getElementById('homeMeetUrl').value.trim();
+  if (u) localStorage.setItem('avtara_pending_meet_url', u);
+  location.href = '/meetings';
+}
+AVTARA.mountShell('meetings');
+</script>
+</body>
+</html>

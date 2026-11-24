@@ -1,0 +1,12 @@
+
+.venv
+__pycache__
+*.pyc
+*.db
+.env
+.env.*
+!.env.prod.example
+!.env.staging.example
+.git
+node_modules
+backend/data/*.db

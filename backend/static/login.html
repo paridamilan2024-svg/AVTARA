@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>AVTARA • Sign In</title>
+  <link rel="stylesheet" href="/static/avtara-shell.css" />
+  <style>
+    body { justify-content: center; align-items: center; padding: 24px; }
+    .auth-card { width: 100%; max-width: 420px; background: #fff; border: 1px solid var(--border); border-radius: 18px; padding: 28px; box-shadow: 0 12px 32px rgba(15, 23, 42, .08); }
+  </style>
+</head>
+<body>
+  <div class="auth-card">
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
+      <span class="brand-mark">A</span>
+      <div>
+        <div style="font-weight:800;font-size:19px">AVTARA SaaS</div>
+        <div class="sub" id="authModeText">Sign in to your company workspace</div>
+      </div>
+    </div>
+    <label>Email</label>
+    <input id="email" type="email" placeholder="founder@company.com" />
+    <label>Password</label>
+    <input id="password" type="password" placeholder="••••••••" />
+    <div style="display:flex;gap:8px;margin-top:16px">
+      <button class="btn-primary" style="flex:1" onclick="auth('signin')">Sign In</button>
+      <button style="flex:1" onclick="auth('signup')">Create Account</button>
+    </div>
+    <div id="authMsg" class="sub" style="margin-top:12px"></div>
+    <div style="margin-top:14px;border-top:1px solid var(--border);padding-top:12px;text-align:center">
+      <a href="/" class="sub" style="color:var(--accent);text-decoration:none;font-weight:600">Continue in Demo Workspace →</a>
+    </div>
+  </div>
+
+<script>
+let authCfg = { supabase_enabled: false };
+fetch('/api/auth/config').then(r => r.json()).then(c => {
+  authCfg = c;
+  if (!c.supabase_enabled) {
+    document.getElementById('authModeText').textContent = 'Local Staging Mode (Supabase Auth optional)';
+  }
+});
+
+async function auth(mode) {
+  const email = document.getElementById('email').value.trim();
+  const password = document.getElementById('password').value;
+  const msg = document.getElementById('authMsg');
+  if (!authCfg.supabase_enabled) {
+    const r = await fetch('/api/orgs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: email.split('@')[0] || 'My Company' }) }).then(x => x.json());
+    localStorage.setItem('avtara_org_id', r.org.id);
+    location.href = '/';
+    return;
+  }
+  const ep = mode === 'signup' ? '/auth/v1/signup' : '/auth/v1/token?grant_type=password';
+  const r = await fetch(authCfg.supabase_url + ep, {
+    method: 'POST',
+    headers: { 'apikey': authCfg.supabase_anon_key, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password })
+  }).then(x => x.json());
+  if (r.access_token) {
+    localStorage.setItem('avtara_jwt', r.access_token);
+    if (r.user?.id) localStorage.setItem('avtara_org_id', r.user.id);
+    location.href = '/';
+  } else {
+    msg.textContent = r.error_description || r.msg || 'Check your email to confirm signup or verify credentials.';
+  }
+}
+</script>
+</body>
+</html>

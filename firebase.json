@@ -1,0 +1,30 @@
+{
+  "hosting": {
+    "public": "backend/static",
+    "cleanUrls": true,
+    "trailingSlash": false,
+    "ignore": [
+      "firebase.json",
+      "**/.*",
+      "**/node_modules/**"
+    ],
+    "redirects": [
+      {
+        "source": "/static/:path*",
+        "destination": "/:path*",
+        "type": 301
+      }
+    ],
+    "rewrites": [
+      { "source": "/", "destination": "/index.html" },
+      { "source": "/meetings{,/**}", "destination": "/meetings.html" },
+      { "source": "/agents{,/**}", "destination": "/agents.html" },
+      { "source": "/tasks{,/**}", "destination": "/tasks.html" },
+      { "source": "/connectors{,/**}", "destination": "/connectors.html" },
+      { "source": "/settings{,/**}", "destination": "/settings.html" },
+      { "source": "/login{,/**}", "destination": "/login.html" },
+      { "source": "/billing{,/**}", "destination": "/billing.html" },
+      { "source": "**", "destination": "/index.html" }
+    ]
+  }
+}

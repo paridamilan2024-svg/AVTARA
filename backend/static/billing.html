@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>AVTARA • Billing &amp; Subscription</title>
+  <link rel="stylesheet" href="/static/avtara-shell.css" />
+</head>
+<body>
+  <div class="main">
+    <div class="page">
+      <div class="page-head">
+        <div>
+          <h1>💳 Billing &amp; Subscription</h1>
+          <div class="sub">Manage your subscription plan and monthly AVTARA Voice minutes.</div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <span class="sub">👑 Current Plan</span>
+            <span class="pill ok">Active</span>
+          </div>
+          <div style="font-size:26px;font-weight:800;margin:8px 0 4px;text-transform:capitalize" id="planName">Starter Plan</div>
+          <div style="margin:12px 0;padding:12px;background:#f8fafc;border:1px solid var(--border);border-radius:10px">
+            <div style="font-size:12.5px;color:var(--muted)">Monthly AVTARA Voice Usage</div>
+            <div style="font-size:22px;font-weight:800;margin-top:4px" id="usageVal">0 / 300 mins</div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+            <button onclick="setPlan('starter')">Starter (300 mins)</button>
+            <button class="btn-primary" onclick="setPlan('pro')">Pro (2,000 mins)</button>
+            <button onclick="setPlan('enterprise')">Enterprise (10,000 mins)</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3 style="margin:0 0 10px">Billing History</h3>
+          <table>
+            <thead><tr><th>Date</th><th>Plan</th><th>Amount</th><th>Status</th></tr></thead>
+            <tbody>
+              <tr><td>Nov 19, 2026</td><td>Pro Plan</td><td>$199.00</td><td><span class="pill ok">Paid</span></td></tr>
+              <tr><td>Oct 19, 2026</td><td>Pro Plan</td><td>$199.00</td><td><span class="pill ok">Paid</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script src="/static/avtara-shell.js"></script>
+<script>
+function renderUsage(u) {
+  document.getElementById('planName').textContent = u.plan + ' Plan';
+  document.getElementById('usageVal').textContent = `${u.used_minutes} / ${u.limit_minutes} mins (${u.month})`;
+}
+async function setPlan(plan) {
+  const r = await fetch('/api/org/plan', { method: 'POST', headers: AVTARA.headers(), body: JSON.stringify({ plan }) }).then(x => x.json());
+  renderUsage(r.usage);
+}
+(async () => {
+  await AVTARA.mountShell('billing');
+  const u = await fetch('/api/org/usage', { headers: AVTARA.headers() }).then(r => r.json());
+  renderUsage(u);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+.venv/
+venv/
+__pycache__/
+*.pyc
+.env
+.env.staging
+.env.prod
+*.db
+*.sqlite3
+.DS_Store
+.firebase/
+firebase-debug.log
+backend/data/
+backend/models/
