@@ -193,11 +193,17 @@ _LIVE_CALENDAR_TOOLS = [
             ),
             types.FunctionDeclaration(
                 name="query_salesforce",
-                description="Run a read-only Salesforce SOQL query immediately (e.g. SELECT COUNT() FROM Lead WHERE CreatedDate = TODAY) to answer live CRM questions without needing approval.",
+                description="Run a strict parameterized read-only Salesforce query (no raw SOQL). Choose object_name, query_type ('count' or 'list_recent'), and optional date_filter.",
                 parameters=types.Schema(
                     type="OBJECT",
-                    properties={"soql": types.Schema(type="STRING", description="Valid SOQL SELECT query")},
-                    required=["soql"],
+                    properties={
+                        "object_name": types.Schema(type="STRING", description="One of: Lead, Opportunity, Account, Contact, Case, Task"),
+                        "query_type": types.Schema(type="STRING", description="count or list_recent"),
+                        "date_filter": types.Schema(type="STRING", description="ALL, TODAY, THIS_WEEK, or THIS_MONTH"),
+                        "status_filter": types.Schema(type="STRING", description="Optional status/stage filter"),
+                        "limit": types.Schema(type="INTEGER", description="Max records (1-25) for list_recent"),
+                    },
+                    required=["object_name"],
                 ),
             ),
             types.FunctionDeclaration(
@@ -226,67 +232,10 @@ _LIVE_CALENDAR_TOOLS = [
 ]
 
 
-def _execute_live_tool(org_id: str, name: str, args: dict) -> dict:
-    from datetime import datetime
+def _execute_live_tool(org_id: str, name: str, args: dict, actor: str = "system", role: str = "owner") -> dict:
+    from .tool_contracts import execute_controlled_tool
 
-    if name == "get_current_datetime":
-        return {"now": datetime.now().astimezone().isoformat(timespec="seconds")}
-    if name == "schedule_meeting":
-        return calendar_service.schedule_meeting(
-            org_id,
-            str(args.get("title") or "Scheduled Meeting"),
-            str(args.get("meet_url") or ""),
-            str(args.get("start_at") or ""),
-        )
-    if name == "invite_guest":
-        return calendar_service.invite_guest(
-            org_id,
-            str(args.get("email") or ""),
-            str(args.get("title") or "Scheduled Meeting"),
-            str(args.get("meet_url") or ""),
-            str(args.get("start_at") or ""),
-        )
-    if name == "add_guest_to_meeting":
-        return calendar_service.add_guest_to_meeting(
-            org_id,
-            str(args.get("email") or ""),
-            str(args.get("title_query") or ""),
-        )
-    if name == "cancel_meeting":
-        return calendar_service.cancel_meeting(
-            org_id,
-            str(args.get("title_query") or ""),
-            str(args.get("date_query") or ""),
-        )
-    if name == "list_upcoming_meetings":
-        return {"meetings": list_scheduled_meetings(org_id, limit=20, upcoming_only=True)}
-    if name == "search_past_meetings":
-        rows = search_meeting_messages(
-            org_id,
-            query=str(args.get("query") or ""),
-            date_prefix=str(args.get("date") or ""),
-            limit=20,
-        )
-        return {"count": len(rows), "messages": rows}
-    if name == "get_meeting_guests":
-        return calendar_service.get_meeting_guests(org_id, str(args.get("title_query") or ""))
-    if name == "query_salesforce":
-        import urllib.parse
-        from .salesforce_service import sf_rest_api
-
-        soql = str(args.get("soql") or "").strip()
-        if not soql:
-            return {"ok": False, "error": "soql is required"}
-        return sf_rest_api(org_id, "GET", f"/services/data/v61.0/query/?q={urllib.parse.quote(soql)}")
-    if name == "plan_salesforce_task":
-        from .sf_task_planner import plan_salesforce_task
-
-        return plan_salesforce_task(org_id, str(args.get("task") or ""))
-    if name == "execute_approved_salesforce_task":
-        from .sf_task_planner import execute_salesforce_task
-
-        return execute_salesforce_task(org_id, int(args.get("task_id") or 0), approved=bool(args.get("approved", True)))
-    return {"error": f"Unknown tool: {name}"}
+    return execute_controlled_tool(org_id, name, args, actor=actor, role=role)
 
 
 def get_screen_frame(org_id: str) -> bytes | None:
@@ -448,7 +397,17 @@ async def ws_live_voice(ws: WebSocket) -> None:
         await ws.close()
         return
 
-    org_id = (ws.query_params.get("org_id") or "00000000-0000-0000-0000-000000000001").strip()
+    org_id_param = (ws.query_params.get("org_id") or "").strip() or None
+    ws_token = (ws.query_params.get("token") or "").strip() or None
+    from .auth import resolve_auth_context_from_token
+
+    try:
+        auth_ctx = resolve_auth_context_from_token(ws_token, requested_org_id=org_id_param)
+    except Exception as exc:
+        await ws.send_json({"type": "error", "text": getattr(exc, "detail", "Unauthorized WebSocket session.")})
+        await ws.close(code=4401)
+        return
+    org_id = auth_ctx.org_id
     usage = get_voice_usage(org_id)
     if usage["exceeded"]:
         await ws.send_json({"type": "error", "text": f"Monthly voice limit ({usage['limit_minutes']} mins) reached. Upgrade plan in Billing."})
@@ -494,7 +453,7 @@ async def ws_live_voice(ws: WebSocket) -> None:
         "If they follow up immediately after a meeting answer with 'give me the date and time' or 'when are they', give those meeting dates/times instead of today's date.\n"
         f"Current year/date for relative scheduling only: {datetime.now().astimezone().strftime('%Y-%m-%d (%z)')}.\n"
         "- SALESFORCE READ QUERIES: For read-only Salesforce questions (counts, leads created today, records, status), "
-        "call `query_salesforce` immediately with a valid SOQL query (e.g. `SELECT COUNT() FROM Lead WHERE CreatedDate = TODAY`) and answer directly.\n"
+        "call `query_salesforce` using `object_name` (Lead, Opportunity, Account, Contact, Case, Task), `query_type` ('count' or 'list_recent'), and `date_filter` ('TODAY', 'THIS_WEEK', 'THIS_MONTH', 'ALL').\n"
         "- SALESFORCE TASK APPROVAL RULE: When the user gives you a Salesforce build/automation task by voice (Flow, Apex, Lead Scoring, Report, Dashboard), "
         "ALWAYS call `plan_salesforce_task` first, clearly explain out loud what you understood, what is needed, and your approach (Flow vs Code), "
         "and ask for their approval before calling `execute_approved_salesforce_task`.\n"
@@ -540,7 +499,14 @@ async def ws_live_voice(ws: WebSocket) -> None:
                         fn_resps = []
                         for fc in function_calls:
                             try:
-                                out = await asyncio.to_thread(_execute_live_tool, org_id, fc.name, dict(fc.args or {}))
+                                out = await asyncio.to_thread(
+                                    _execute_live_tool,
+                                    org_id,
+                                    fc.name,
+                                    dict(fc.args or {}),
+                                    auth_ctx.user_id,
+                                    auth_ctx.role,
+                                )
                             except Exception as exc:
                                 out = {"ok": False, "error": str(exc)}
                             fn_resps.append(types.FunctionResponse(id=fc.id, name=fc.name, response=out))
@@ -713,7 +679,17 @@ async def ws_attendee_audio(ws: WebSocket) -> None:
         await ws.close()
         return
 
-    org_id = (ws.query_params.get("org_id") or "00000000-0000-0000-0000-000000000001").strip()
+    org_id_param = (ws.query_params.get("org_id") or "").strip() or None
+    ws_token = (ws.query_params.get("token") or "").strip() or None
+    from .auth import resolve_auth_context_from_token
+
+    try:
+        auth_ctx = resolve_auth_context_from_token(ws_token, requested_org_id=org_id_param)
+    except Exception as exc:
+        await ws.send_json({"type": "error", "text": getattr(exc, "detail", "Unauthorized WebSocket session.")})
+        await ws.close(code=4401)
+        return
+    org_id = auth_ctx.org_id
     usage = get_voice_usage(org_id)
     if usage["exceeded"]:
         await ws.send_json({"type": "error", "text": f"Monthly voice limit ({usage['limit_minutes']} mins) reached. Upgrade plan in Billing."})
@@ -780,7 +756,14 @@ async def ws_attendee_audio(ws: WebSocket) -> None:
                             fn_resps = []
                             for fc in r.tool_call.function_calls:
                                 try:
-                                    out = await asyncio.to_thread(_execute_live_tool, org_id, fc.name, dict(fc.args or {}))
+                                    out = await asyncio.to_thread(
+                                    _execute_live_tool,
+                                    org_id,
+                                    fc.name,
+                                    dict(fc.args or {}),
+                                    auth_ctx.user_id,
+                                    auth_ctx.role,
+                                )
                                 except Exception as exc:
                                     out = {"ok": False, "error": str(exc)}
                                 fn_resps.append(types.FunctionResponse(id=fc.id, name=fc.name, response=out))
@@ -821,7 +804,17 @@ async def ws_attendee_audio(ws: WebSocket) -> None:
 async def ws_attendee_video(ws: WebSocket) -> None:
     """Receive live Meet/Zoom/Teams screenshare JPEG frames from Attendee and forward to Gemini Live."""
     await ws.accept()
-    org_id = (ws.query_params.get("org_id") or "00000000-0000-0000-0000-000000000001").strip()
+    org_id_param = (ws.query_params.get("org_id") or "").strip() or None
+    ws_token = (ws.query_params.get("token") or "").strip() or None
+    from .auth import resolve_auth_context_from_token
+
+    try:
+        auth_ctx = resolve_auth_context_from_token(ws_token, requested_org_id=org_id_param)
+    except Exception as exc:
+        await ws.send_json({"type": "error", "text": getattr(exc, "detail", "Unauthorized WebSocket session.")})
+        await ws.close(code=4401)
+        return
+    org_id = auth_ctx.org_id
     usage = get_voice_usage(org_id)
     if usage["exceeded"]:
         await ws.send_json({"type": "error", "text": f"Monthly voice limit ({usage['limit_minutes']} mins) reached. Upgrade plan in Billing."})

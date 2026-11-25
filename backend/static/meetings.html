@@ -4,68 +4,99 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>AVTARA • Enterprise Meeting Assistant</title>
-  <link rel="stylesheet" href="/static/avtara-shell.css?v=3" />
+  <link rel="stylesheet" href="/static/avtara-shell.css?v=4" />
   <style>
     .main { height: 100vh; overflow: hidden; }
+    .meet-topbar {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      background: rgba(255,255,255,0.92); border: 1px solid var(--border);
+      border-radius: 16px; padding: 10px 16px; margin-bottom: 12px;
+      box-shadow: var(--shadow-sm); flex-shrink: 0;
+    }
+    .rec-pill {
+      display: inline-flex; align-items: center; gap: 7px;
+      background: #FEF2F2; color: #DC2626; border: 1px solid #FECACA;
+      padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700;
+    }
+    .rec-dot { width: 8px; height: 8px; border-radius: 50%; background: #DC2626; }
     .chat-stream {
       flex: 1;
       min-height: 0;
       overflow-y: auto;
       display: flex;
       flex-direction: column;
-      gap: 14px;
-      padding: 12px 0 20px;
+      gap: 12px;
+      padding: 12px 4px 16px;
     }
     .composer { flex-shrink: 0; }
     .empty-hero {
       margin: auto;
       text-align: center;
-      padding: 28px 12px;
-      max-width: 560px;
+      padding: 20px 12px;
+      max-width: 580px;
     }
     .prompt-cards {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
       gap: 10px;
-      margin-top: 22px;
+      margin-top: 18px;
       text-align: left;
     }
     .p-card {
-      background: var(--card);
+      background: rgba(255,255,255,0.92);
       border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 12px;
+      border-radius: 14px;
+      padding: 13px;
       font-size: 12.5px;
       cursor: pointer;
-      transition: border-color .15s, background .15s;
+      box-shadow: var(--shadow-sm);
+      transition: transform .15s, border-color .15s, box-shadow .15s;
     }
-    .p-card:hover { border-color: var(--border-strong); background: #fff; }
+    .p-card:hover { border-color: #93C5FD; transform: translateY(-2px); box-shadow: var(--shadow-md); }
     .msg-row {
       display: flex;
       gap: 12px;
       align-items: flex-start;
-      padding: 12px 14px;
-      border-radius: 12px;
+      padding: 12px 15px;
+      border-radius: 16px;
       font-size: 14px;
       line-height: 1.55;
     }
     .msg-row.user {
-      background: var(--sidebar);
+      background: linear-gradient(135deg, #2563EB, #4F46E5);
+      color: #fff;
       align-self: flex-end;
       max-width: 82%;
+      box-shadow: 0 6px 16px rgba(37, 99, 235, 0.22);
     }
+    .msg-row.user .msg-who { color: rgba(255,255,255,0.8); }
     .msg-row.alex {
-      background: var(--card);
+      background: rgba(255,255,255,0.94);
       border: 1px solid var(--border);
       width: 100%;
+      box-shadow: var(--shadow-sm);
     }
-    .msg-who { font-weight: 600; font-size: 12px; color: var(--muted); margin-bottom: 2px; }
+    .msg-who { font-weight: 700; font-size: 11.5px; color: var(--blue); margin-bottom: 3px; }
+    .end-call-btn {
+      background: #EF4444; color: #fff; border: none; padding: 7px 14px; border-radius: 999px; font-weight: 700;
+    }
+    .end-call-btn:hover { background: #DC2626; color: #fff; }
   </style>
 </head>
 <body>
   <div class="main">
     <div class="page">
-      <div id="funGreetBanner" style="display:none;margin-bottom:10px;padding:10px 14px;border-radius:10px;background:var(--green-bg);color:var(--green);font-size:13px;font-weight:500"></div>
+      <div class="meet-topbar">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <span class="rec-pill"><span class="rec-dot"></span> LIVE SESSION</span>
+          <strong style="font-size:14.5px">Team Sync &amp; AI Assistant</strong>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px">
+          <button class="btn" onclick="toggleScreenShare()" style="padding:6px 12px;font-size:12.5px">🖥️ Share</button>
+          <button class="end-call-btn" onclick="if(ws)toggleVoice()" title="End live voice session">End Call</button>
+        </div>
+      </div>
+      <div id="funGreetBanner" style="display:none;margin-bottom:10px;padding:10px 14px;border-radius:12px;background:var(--green-bg);color:var(--green);font-size:13px;font-weight:600"></div>
 
       <!-- Optional Live Camera / Screen Preview Strip (hidden until turned on) -->
       <div id="mediaStrip" style="display:none;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-bottom:10px">
@@ -90,8 +121,8 @@
       <!-- Conversation Stream -->
       <div id="voiceLog" class="chat-stream">
         <div class="empty-hero" id="emptyHero">
-          <canvas class="avtara-3d-orb" width="76" height="76"></canvas>
-          <h1 style="font-size:24px;font-weight:600;letter-spacing:-0.4px;margin:10px 0 6px">How can I help with your meeting?</h1>
+          <img src="/static/alex-bot.jpg" alt="Alex AI" style="width:92px;height:92px;border-radius:20px;object-fit:cover;box-shadow:0 10px 24px rgba(37,99,235,0.18)" />
+          <h1 style="font-size:24px;font-weight:700;letter-spacing:-0.4px;margin:12px 0 6px">How can I help with your meeting?</h1>
           <div class="sub" id="botMsg">Paste a Google Meet, Zoom, or Teams link in chat — Alex joins automatically, watches faces &amp; shared screens, and answers each speaker by name.</div>
           <div class="prompt-cards">
             <div class="p-card" onclick="prefill('Alex join https://meet.google.com/')">
@@ -134,7 +165,7 @@
     </div>
   </div>
 
-<script src="/static/avtara-shell.js"></script>
+<script src="/static/avtara-shell.js?v=4"></script>
 <script>
 let ws = null, audioCtx = null, micStream = null, micCtx = null, micSource = null, micNode = null, micGain = null, nextPlay = 0;
 let screenStream = null, screenTimer = null;

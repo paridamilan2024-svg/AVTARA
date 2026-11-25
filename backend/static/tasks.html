@@ -4,24 +4,36 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>AVTARA • Tasks Board</title>
-  <link rel="stylesheet" href="/static/avtara-shell.css" />
+  <link rel="stylesheet" href="/static/avtara-shell.css?v=4" />
   <style>
     .jira-toolbar{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-bottom:14px}
-    .jira-board{display:grid;grid-template-columns:repeat(3,minmax(260px,1fr));gap:14px;align-items:start}
-    @media(max-width:980px){.jira-board{grid-template-columns:1fr}}
-    .jira-col{background:#f4f5f7;border:1px solid #e2e8f0;border-radius:12px;padding:10px;min-height:240px}
-    .jira-col-head{display:flex;align-items:center;justify-content:space-between;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:#475569;padding:4px 4px 10px}
-    .jira-count{background:#e2e8f0;color:#334155;border-radius:999px;padding:1px 8px;font-size:11px}
-    .jira-card{background:#fff;border:1px solid #e2e8f0;border-radius:9px;padding:11px;margin-bottom:8px;cursor:pointer;box-shadow:0 1px 2px rgba(15,23,42,.04);transition:transform .12s,box-shadow .12s}
-    .jira-card:hover{transform:translateY(-1px);box-shadow:0 4px 12px rgba(15,23,42,.08);border-color:#93c5fd}
+    .jira-board{display:grid;grid-template-columns:repeat(3,minmax(240px,1fr)) 220px;gap:14px;align-items:start}
+    @media(max-width:1120px){.jira-board{grid-template-columns:repeat(3,minmax(220px,1fr))}}
+    @media(max-width:900px){.jira-board{grid-template-columns:1fr}}
+    .jira-col{background:rgba(255,255,255,0.72);border:1px solid #DCE6F9;border-radius:16px;padding:12px;min-height:260px;box-shadow:var(--shadow-sm)}
+    .col-todo{background:linear-gradient(180deg,rgba(239,246,255,0.92),rgba(255,255,255,0.85))}
+    .col-done{background:linear-gradient(180deg,rgba(236,253,245,0.92),rgba(255,255,255,0.85))}
+    .col-cancel{background:linear-gradient(180deg,rgba(255,247,237,0.92),rgba(255,255,255,0.85))}
+    .jira-col-head{display:flex;align-items:center;justify-content:space-between;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:#334155;padding:4px 4px 10px}
+    .jira-count{background:#E0E7FF;color:#2563EB;border-radius:999px;padding:2px 9px;font-size:11px;font-weight:700}
+    .jira-card{background:#fff;border:1px solid #E2E8F5;border-radius:12px;padding:12px;margin-bottom:9px;cursor:pointer;box-shadow:0 2px 8px rgba(37,99,235,.04);transition:transform .12s,box-shadow .12s}
+    .jira-card:hover{transform:translateY(-2px);box-shadow:0 8px 18px rgba(37,99,235,.10);border-color:#93C5FD}
     .jira-key{font-size:11px;font-weight:700;color:#2563eb;display:flex;justify-content:space-between;align-items:center;margin-bottom:4px}
     .jira-title{font-size:13.5px;font-weight:600;color:#0f172a;margin-bottom:6px;line-height:1.35}
     .jira-tag{display:inline-block;font-size:11px;background:#eff6ff;color:#1d4ed8;border:1px solid #dbeafe;border-radius:6px;padding:2px 7px;margin:0 4px 4px 0}
     .jira-foot{display:flex;justify-content:space-between;align-items:center;margin-top:6px;font-size:11px;color:#64748b}
+    .jira-cheer{background:linear-gradient(160deg,#ffffff 0%,#ECFDF5 100%);border:1px solid #BBF7D0;border-radius:18px;padding:22px 16px;text-align:center;box-shadow:var(--shadow-sm)}
+    .cheer-badge{width:64px;height:64px;margin:0 auto 12px;border-radius:50%;background:linear-gradient(135deg,#22C55E,#16A34A);color:#fff;font-size:30px;display:flex;align-items:center;justify-content:center;box-shadow:0 10px 24px rgba(34,197,94,0.28)}
     .jira-modal-bg{position:fixed;inset:0;background:rgba(15,23,42,.45);display:none;align-items:center;justify-content:center;z-index:200;padding:18px}
-    .jira-modal{background:#fff;border-radius:14px;max-width:680px;width:100%;max-height:86vh;overflow-y:auto;padding:20px;box-shadow:0 20px 45px rgba(15,23,42,.22)}
-    .jira-sec{background:#f8fafc;border:1px solid #e2e8f0;border-radius:9px;padding:10px 12px;margin-bottom:10px;font-size:13px}
+    .jira-modal{background:#fff;border-radius:18px;max-width:680px;width:100%;max-height:86vh;overflow-y:auto;padding:22px;box-shadow:0 20px 45px rgba(15,23,42,.22)}
+    .jira-sec{background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;margin-bottom:10px;font-size:13px}
     .jira-sec h4{margin:0 0 4px;font-size:11.5px;text-transform:uppercase;letter-spacing:.04em;color:#64748b}
+    #listView{overflow-x:auto}
+    #listView table{width:100%;border-collapse:collapse;text-align:left}
+    #listView th{padding:10px 14px;font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);border-bottom:1px solid var(--border);white-space:nowrap}
+    #listView td{padding:13px 14px;font-size:13.5px;border-bottom:1px solid #F1F5F9;vertical-align:top}
+    #listView tbody tr:hover td{background:#F8FAFF}
+    .pill.cancel{background:#FEE2E2;color:#B91C1C}
   </style>
 </head>
 <body>
@@ -65,17 +77,22 @@
       </div>
 
       <div id="boardView" class="jira-board">
-        <div class="jira-col">
-          <div class="jira-col-head"><span>🟡 Pending Approval</span><span class="jira-count" id="cntPending">0</span></div>
+        <div class="jira-col col-todo">
+          <div class="jira-col-head"><span>🔵 Pending Approval</span><span class="jira-count" id="cntPending">0</span></div>
           <div id="colPending"></div>
         </div>
-        <div class="jira-col">
+        <div class="jira-col col-done">
           <div class="jira-col-head"><span>🟢 Done / Created</span><span class="jira-count" id="cntDone">0</span></div>
           <div id="colDone"></div>
         </div>
-        <div class="jira-col">
-          <div class="jira-col-head"><span>⚪ Cancelled</span><span class="jira-count" id="cntCancel">0</span></div>
+        <div class="jira-col col-cancel">
+          <div class="jira-col-head"><span>🟠 Cancelled</span><span class="jira-count" id="cntCancel">0</span></div>
           <div id="colCancel"></div>
+        </div>
+        <div class="jira-cheer">
+          <div class="cheer-badge">✓</div>
+          <div style="font-weight:800;font-size:16px;margin-bottom:4px">Great work!</div>
+          <div class="sub" style="font-size:12.5px">Keep going! 🚀</div>
         </div>
       </div>
 
@@ -111,7 +128,7 @@
     </div>
   </div>
 
-<script src="/static/avtara-shell.js"></script>
+<script src="/static/avtara-shell.js?v=4"></script>
 <script>
 let _allTasks = [];
 let _view = 'board';
@@ -173,7 +190,8 @@ function renderTasks() {
         const createdTxt = d
           ? `${esc(d.created || d.what_to_develop || '')}${d.tools_used && d.tools_used.length ? `<div class="sub" style="font-size:11.5px">Tools: ${esc(d.tools_used.join(', '))}</div>` : ''}`
           : esc((t.result || '').slice(0, 180));
-        return `<tr style="cursor:pointer" onclick="openTaskModal(${t.id})"><td>AVT-${t.id}</td><td>${taskTxt}</td><td><span class="pill ok">${esc(t.status)}</span></td><td>${approachTxt}</td><td>${createdTxt}</td><td class="sub">${esc(t.created_at)}</td></tr>`;
+        const stCls = (t.status === 'cancelled') ? 'cancel' : ((t.status === 'pending' || t.status === 'pending_approval') ? 'warn' : 'ok');
+        return `<tr style="cursor:pointer" onclick="openTaskModal(${t.id})"><td style="font-weight:700;color:var(--blue);white-space:nowrap">AVT-${t.id}</td><td>${taskTxt}</td><td><span class="pill ${stCls}">${esc(t.status)}</span></td><td>${approachTxt}</td><td>${createdTxt}</td><td class="sub" style="white-space:nowrap">${esc(t.created_at)}</td></tr>`;
       }).join('')
     : '<tr><td colspan="6" class="sub">No tasks yet for this company.</td></tr>';
 }
@@ -201,13 +219,13 @@ function closeTaskModal() { document.getElementById('jiraModalBg').style.display
 async function actPending(approved) {
   if (!_activeTaskId) return;
   const msg = document.getElementById('mActionMsg');
-  msg.textContent = approved ? 'Executing in Salesforce...' : 'Cancelling...';
-  const r = await fetch('/api/org/salesforce/task/execute', {
+  msg.textContent = approved ? 'Approving & executing...' : 'Cancelling...';
+  const r = await fetch(`/api/tasks/${_activeTaskId}/act`, {
     method: 'POST', headers: AVTARA.headers(),
-    body: JSON.stringify({ task_id: _activeTaskId, approved })
+    body: JSON.stringify({ approved })
   });
   const d = await r.json();
-  if (!r.ok) { msg.textContent = d.detail || 'Could not update task (may have expired after server restart).'; return; }
+  if (!r.ok) { msg.textContent = d.detail || 'Could not update task.'; return; }
   msg.textContent = d.reply || 'Done.';
   await loadTasks();
   closeTaskModal();

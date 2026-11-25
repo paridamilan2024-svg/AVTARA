@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .attendee_service import get_bot_status, join_meeting, leave_meeting
-from .auth import resolve_org_id
+from .auth import AuthContext, create_session_token, require_role, resolve_auth_context, resolve_org_id
 from .calendar_service import (
     add_guest_to_meeting,
     build_gcal_oauth_url,
@@ -45,6 +45,7 @@ from .store import (
     create_task,
     delete_connector,
     delete_known_face,
+    ensure_org_member,
     get_ai_config,
     get_calendar_config,
     get_gcal_refresh_token,
@@ -53,14 +54,18 @@ from .store import (
     list_connectors,
     list_known_faces,
     list_meeting_messages,
+    list_org_members,
     list_orgs,
     list_scheduled_meetings,
     list_tasks,
+    list_tool_executions,
+    login_or_create_org,
     save_ai_config,
     save_calendar_config,
     save_known_face,
     search_meeting_messages,
     set_org_plan,
+    update_task,
 )
 from .voice_gemini import (
     get_participants,
@@ -175,7 +180,8 @@ class PlanBody(BaseModel):
 
 
 @app.post("/api/org/plan")
-def api_set_org_plan(body: PlanBody, org_id: str = Depends(resolve_org_id)) -> dict:
+def api_set_org_plan(body: PlanBody, ctx: AuthContext = Depends(require_role("owner", "admin"))) -> dict:
+    org_id = ctx.org_id
     org = set_org_plan(org_id, body.plan)
     return {"ok": True, "org": org, "usage": get_voice_usage(org_id)}
 
@@ -193,6 +199,43 @@ def api_list_orgs() -> dict:
 @app.post("/api/orgs")
 def api_create_org(body: OrgCreateBody) -> dict:
     return {"ok": True, "org": create_org(body.name, owner_key=body.owner_key)}
+
+
+@app.post("/api/auth/login-org")
+def api_login_org(body: OrgCreateBody) -> dict:
+    org = login_or_create_org(body.name, owner_key=body.owner_key)
+    uid = (body.owner_key or org.get("owner_key") or body.name or org["id"]).strip().lower()
+    member = ensure_org_member(org["id"], uid, email=body.owner_key or "", role="owner")
+    token = create_session_token(user_id=uid, org_id=org["id"], role=member["role"], email=member.get("email", ""))
+    return {"ok": True, "org": org, "role": member["role"], "token": token}
+
+
+@app.get("/api/org/members")
+def api_list_org_members(ctx: AuthContext = Depends(resolve_auth_context)) -> dict:
+    return {"ok": True, "org_id": ctx.org_id, "role": ctx.role, "members": list_org_members(ctx.org_id)}
+
+
+class OrgMemberBody(BaseModel):
+    user_id: str
+    email: str = ""
+    role: str = "member"
+
+
+@app.post("/api/org/members")
+def api_add_org_member(
+    body: OrgMemberBody,
+    ctx: AuthContext = Depends(require_role("owner", "admin")),
+) -> dict:
+    member = ensure_org_member(ctx.org_id, body.user_id, email=body.email, role=body.role)
+    return {"ok": True, "member": member}
+
+
+@app.get("/api/org/audit-logs")
+def api_list_audit_logs(
+    limit: int = 50,
+    ctx: AuthContext = Depends(require_role("owner", "admin")),
+) -> dict:
+    return {"ok": True, "org_id": ctx.org_id, "executions": list_tool_executions(ctx.org_id, limit=min(200, max(1, limit)))}
 
 
 class AiConfigBody(BaseModel):
@@ -217,7 +260,11 @@ def api_get_ai_config(org_id: str = Depends(resolve_org_id)) -> dict:
 
 
 @app.post("/api/org/ai-config")
-def api_save_ai_config(body: AiConfigBody, org_id: str = Depends(resolve_org_id)) -> dict:
+def api_save_ai_config(
+    body: AiConfigBody,
+    ctx: AuthContext = Depends(require_role("owner", "admin")),
+) -> dict:
+    org_id = ctx.org_id
     cfg = save_ai_config(org_id, body.provider, body.model, body.api_key, body.base_url)
     return {
         "ok": True,
@@ -236,6 +283,32 @@ class TaskRunBody(BaseModel):
 @app.get("/api/tasks")
 def api_list_tasks(org_id: str = Depends(resolve_org_id)) -> dict:
     return {"org_id": org_id, "tasks": list_tasks(org_id)}
+
+
+@app.post("/api/tasks/{task_id}/act")
+def api_act_task(task_id: int, body: dict, org_id: str = Depends(resolve_org_id)) -> dict:
+    """Approve/execute or cancel either a Salesforce plan task or a general/meeting task."""
+    approved = bool(body.get("approved", True))
+    task = next((t for t in list_tasks(org_id) if int(t["id"]) == int(task_id)), None)
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found for this workspace.")
+    try:
+        parsed = json.loads(task.get("result") or "{}")
+    except Exception:
+        parsed = {}
+    is_sf_plan = isinstance(parsed, dict) and ("understood" in parsed or "approach" in parsed)
+    if is_sf_plan and task.get("status") == "pending_approval":
+        try:
+            return execute_approved_salesforce_task(org_id, task_id=task_id, approved=approved)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+    new_status = "done" if approved else "cancelled"
+    updated = update_task(org_id, task_id, status=new_status, result=task.get("result") or "")
+    return {
+        "ok": True,
+        "task": updated,
+        "reply": "Task approved and marked done." if approved else "Task cancelled.",
+    }
 
 
 @app.post("/api/tasks/run")
@@ -896,7 +969,8 @@ def api_list_connectors(org_id: str = Depends(resolve_org_id)) -> dict[str, Any]
 
 
 @app.post("/api/org/connectors")
-def api_add_connector(body: ConnectorIn, org_id: str = Depends(resolve_org_id)) -> dict[str, Any]:
+def api_add_connector(body: ConnectorIn, ctx: AuthContext = Depends(require_role("owner", "admin"))) -> dict[str, Any]:
+    org_id = ctx.org_id
     if not body.name.strip() or not body.url.strip():
         raise HTTPException(status_code=400, detail="Connector name and url are required")
     conn = add_connector(org_id, body.name.strip(), body.kind.strip() or "webhook", body.url.strip())
@@ -904,7 +978,8 @@ def api_add_connector(body: ConnectorIn, org_id: str = Depends(resolve_org_id)) 
 
 
 @app.delete("/api/org/connectors/{cid}")
-def api_delete_connector(cid: int, org_id: str = Depends(resolve_org_id)) -> dict[str, Any]:
+def api_delete_connector(cid: int, ctx: AuthContext = Depends(require_role("owner", "admin"))) -> dict[str, Any]:
+    org_id = ctx.org_id
     deleted = delete_connector(org_id, cid)
     if not deleted:
         raise HTTPException(status_code=404, detail="Connector not found")
@@ -922,7 +997,8 @@ def api_get_salesforce(org_id: str = Depends(resolve_org_id)) -> dict[str, Any]:
 
 
 @app.post("/api/org/salesforce")
-def api_connect_salesforce(body: SalesforceConnectBody, org_id: str = Depends(resolve_org_id)) -> dict[str, Any]:
+def api_connect_salesforce(body: SalesforceConnectBody, ctx: AuthContext = Depends(require_role("owner", "admin"))) -> dict[str, Any]:
+    org_id = ctx.org_id
     try:
         return connect_salesforce(org_id, body.instance_url, body.access_token)
     except ValueError as exc:
@@ -936,7 +1012,8 @@ class SalesforceOAuthAppBody(BaseModel):
 
 
 @app.post("/api/org/salesforce/oauth/config")
-def api_save_sf_oauth_app(body: SalesforceOAuthAppBody, org_id: str = Depends(resolve_org_id)) -> dict[str, Any]:
+def api_save_sf_oauth_app(body: SalesforceOAuthAppBody, ctx: AuthContext = Depends(require_role("owner", "admin"))) -> dict[str, Any]:
+    org_id = ctx.org_id
     if not body.client_id.strip() or not body.client_secret.strip():
         raise HTTPException(status_code=400, detail="client_id and client_secret are required")
     try:

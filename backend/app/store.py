@@ -53,6 +53,27 @@ def init_db() -> None:
                 org_id TEXT NOT NULL,
                 claimed_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS org_members (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                org_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                email TEXT NOT NULL DEFAULT '',
+                role TEXT NOT NULL DEFAULT 'owner',
+                created_at TEXT NOT NULL,
+                UNIQUE(org_id, user_id)
+            );
+            CREATE TABLE IF NOT EXISTS tool_executions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                org_id TEXT NOT NULL,
+                actor TEXT NOT NULL DEFAULT 'system',
+                tool_name TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL,
+                request_json TEXT NOT NULL DEFAULT '{}',
+                response_json TEXT NOT NULL DEFAULT '{}',
+                error TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS org_ai_configs (
                 org_id TEXT PRIMARY KEY,
                 provider TEXT NOT NULL DEFAULT 'gemini',
@@ -217,6 +238,145 @@ def ensure_org(org_id: str, name: str = "My Company", owner_key: str = "") -> di
 
 def create_org(name: str, owner_key: str = "") -> dict[str, Any]:
     return ensure_org(str(uuid.uuid4()), name=name.strip() or "New Company", owner_key=owner_key)
+
+
+def login_or_create_org(name: str, owner_key: str = "") -> dict[str, Any]:
+    """Find an existing workspace for this user (by owner_key or name) so login restores their history."""
+    clean_name = (name or "").strip() or "My Company"
+    clean_owner = (owner_key or "").strip().lower()
+    if _use_supabase():
+        if clean_owner:
+            rows = _sb_get("organizations", {"owner_key": f"eq.{clean_owner}"})
+            if rows:
+                return rows[0]
+        rows = _sb_get("organizations", {"name": f"ilike.{clean_name}"})
+        if rows:
+            return rows[0]
+        return ensure_org(str(uuid.uuid4()), name=clean_name, owner_key=clean_owner)
+
+    init_db()
+    with _lock, _conn() as c:
+        if clean_owner:
+            row = c.execute(
+                "SELECT * FROM organizations WHERE lower(owner_key) = ? ORDER BY created_at DESC LIMIT 1",
+                (clean_owner,),
+            ).fetchone()
+            if row:
+                return dict(row)
+        row = c.execute(
+            "SELECT * FROM organizations WHERE lower(name) = lower(?) ORDER BY created_at DESC LIMIT 1",
+            (clean_name,),
+        ).fetchone()
+        if row:
+            return dict(row)
+    return ensure_org(str(uuid.uuid4()), name=clean_name, owner_key=clean_owner)
+
+
+def ensure_org_member(org_id: str, user_id: str, email: str = "", role: str = "owner") -> dict[str, Any]:
+    """Ensure a user membership & role exists for an organization."""
+    clean_uid = (user_id or "").strip().lower()
+    clean_role = (role or "member").strip().lower()
+    if clean_role not in ("owner", "admin", "member", "viewer"):
+        clean_role = "member"
+    init_db()
+    with _lock, _conn() as c:
+        row = c.execute(
+            "SELECT * FROM org_members WHERE org_id = ? AND lower(user_id) = ?",
+            (org_id, clean_uid),
+        ).fetchone()
+        if row:
+            return dict(row)
+        c.execute(
+            "INSERT INTO org_members (org_id, user_id, email, role, created_at) VALUES (?, ?, ?, ?, ?)",
+            (org_id, clean_uid, (email or "").strip().lower(), clean_role, _now()),
+        )
+        return dict(
+            c.execute(
+                "SELECT * FROM org_members WHERE org_id = ? AND lower(user_id) = ?",
+                (org_id, clean_uid),
+            ).fetchone()
+        )
+
+
+def get_org_member_role(org_id: str, user_id: str) -> str | None:
+    """Return the user's RBAC role in org_id, or None if not a member."""
+    clean_uid = (user_id or "").strip().lower()
+    if not clean_uid:
+        return None
+    init_db()
+    with _lock, _conn() as c:
+        row = c.execute(
+            "SELECT role FROM org_members WHERE org_id = ? AND lower(user_id) = ?",
+            (org_id, clean_uid),
+        ).fetchone()
+        return row["role"] if row else None
+
+
+def list_org_members(org_id: str) -> list[dict[str, Any]]:
+    init_db()
+    with _lock, _conn() as c:
+        return [
+            dict(r)
+            for r in c.execute(
+                "SELECT id, org_id, user_id, email, role, created_at FROM org_members WHERE org_id = ? ORDER BY id ASC",
+                (org_id,),
+            ).fetchall()
+        ]
+
+
+def get_tool_execution_by_key(org_id: str, idempotency_key: str) -> dict[str, Any] | None:
+    if not idempotency_key:
+        return None
+    init_db()
+    with _lock, _conn() as c:
+        row = c.execute(
+            "SELECT * FROM tool_executions WHERE org_id = ? AND idempotency_key = ? AND status = 'COMPLETED' ORDER BY id DESC LIMIT 1",
+            (org_id, idempotency_key),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def record_tool_execution(
+    org_id: str,
+    actor: str,
+    tool_name: str,
+    status: str,
+    request_payload: dict[str, Any],
+    response_payload: dict[str, Any],
+    idempotency_key: str = "",
+    error: str = "",
+) -> dict[str, Any]:
+    init_db()
+    with _lock, _conn() as c:
+        cur = c.execute(
+            """INSERT INTO tool_executions
+               (org_id, actor, tool_name, idempotency_key, status, request_json, response_json, error, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                org_id,
+                actor or "system",
+                tool_name,
+                idempotency_key,
+                status,
+                json.dumps(request_payload, default=str)[:4000],
+                json.dumps(response_payload, default=str)[:4000],
+                (error or "")[:500],
+                _now(),
+            ),
+        )
+        return dict(c.execute("SELECT * FROM tool_executions WHERE id = ?", (cur.lastrowid,)).fetchone())
+
+
+def list_tool_executions(org_id: str, limit: int = 50) -> list[dict[str, Any]]:
+    init_db()
+    with _lock, _conn() as c:
+        return [
+            dict(r)
+            for r in c.execute(
+                "SELECT * FROM tool_executions WHERE org_id = ? ORDER BY id DESC LIMIT ?",
+                (org_id, limit),
+            ).fetchall()
+        ]
 
 
 def list_orgs() -> list[dict[str, Any]]:

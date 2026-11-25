@@ -4,39 +4,71 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>AVTARA • Settings &amp; Team Directory</title>
-  <link rel="stylesheet" href="/static/avtara-shell.css" />
+  <link rel="stylesheet" href="/static/avtara-shell.css?v=4" />
   <style>
-    .provider-card { border:1px solid var(--border); border-radius:10px; padding:11px; text-align:center; cursor:pointer; background:var(--bg); }
-    .provider-card.selected { border:2px solid var(--ink); background:var(--card); }
+    .provider-card { border:1px solid var(--border); border-radius:14px; padding:13px; text-align:center; cursor:pointer; background:rgba(248,250,255,0.8); transition:all .15s; }
+    .provider-card.selected { border:2px solid var(--blue); background:#EFF6FF; box-shadow:0 6px 16px rgba(37,99,235,0.12); }
+    .wave-bars { display:flex; align-items:center; justify-content:center; gap:5px; height:52px; margin:12px 0; }
+    .wave-bar { width:6px; border-radius:999px; background:linear-gradient(180deg,#6366F1,#2563EB); }
   </style>
 </head>
 <body>
   <div class="main">
     <div class="page">
-      <h1 style="font-size:21px;font-weight:600;margin:0 0 4px">Workspace Settings</h1>
-      <div class="sub" style="margin-bottom:18px">Manage your company's AI model, enrolled team faces &amp; voices, and subscription plan.</div>
+      <div class="page-head">
+        <div>
+          <h1>⚙️ Settings &amp; Models</h1>
+          <div class="sub">Manage your company's AI model, Alex's voice &amp; personality, team directory, and plan.</div>
+        </div>
+      </div>
 
-      <div class="card" style="margin-bottom:14px">
-        <div style="font-weight:600;margin-bottom:8px">1. AI Model Provider (Bring Your Own Key)</div>
-        <div class="grid-3" style="margin-bottom:10px">
-          <div class="provider-card" id="card-anthropic" onclick="pickProvider('anthropic','claude-sonnet-4-20250514')">
-            <strong>Claude</strong><div class="sub">Anthropic</div>
+      <div class="grid-2" style="margin-bottom:14px">
+        <div class="card">
+          <div style="font-weight:700;font-size:15px;margin-bottom:10px">Model Configuration</div>
+          <div class="grid-3" style="margin-bottom:10px">
+            <div class="provider-card" id="card-anthropic" onclick="pickProvider('anthropic','claude-sonnet-4-20250514')">
+              <strong>Claude</strong><div class="sub">Anthropic</div>
+            </div>
+            <div class="provider-card" id="card-openai" onclick="pickProvider('openai','gpt-4o-mini')">
+              <strong>ChatGPT</strong><div class="sub">OpenAI</div>
+            </div>
+            <div class="provider-card selected" id="card-gemini" onclick="pickProvider('gemini','gemini-3.5-flash-lite')">
+              <strong>Gemini</strong><div class="sub">Google</div>
+            </div>
           </div>
-          <div class="provider-card" id="card-openai" onclick="pickProvider('openai','gpt-4o-mini')">
-            <strong>ChatGPT</strong><div class="sub">OpenAI</div>
+          <div class="grid-2">
+            <div><label>Model</label><input id="aiModel" value="gemini-3.5-flash-lite" /></div>
+            <div><label>API Key (encrypted at rest)</label><input id="aiKey" type="password" placeholder="sk-ant-... / sk-... / AIza..." /></div>
           </div>
-          <div class="provider-card" id="card-gemini" onclick="pickProvider('gemini','gemini-3.5-flash-lite')">
-            <strong>Gemini</strong><div class="sub">Google</div>
+          <div style="margin-top:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+            <button class="btn-primary" onclick="saveAi()">Save Model</button>
+            <span class="sub" id="connTitle"></span>
+            <span class="sub" id="aiMsg"></span>
           </div>
         </div>
-        <div class="grid-2">
-          <div><label>Model</label><input id="aiModel" value="gemini-3.5-flash-lite" /></div>
-          <div><label>API Key (encrypted at rest)</label><input id="aiKey" type="password" placeholder="sk-ant-... / sk-... / AIza..." /></div>
-        </div>
-        <div style="margin-top:12px;display:flex;gap:10px;align-items:center">
-          <button class="btn-primary" onclick="saveAi()">Save Model</button>
-          <span class="sub" id="connTitle"></span>
-          <span class="sub" id="aiMsg"></span>
+
+        <div class="card" style="display:flex;flex-direction:column;justify-content:space-between">
+          <div>
+            <div style="font-weight:700;font-size:15px;margin-bottom:6px">Voice &amp; Personality</div>
+            <div class="sub">Preview Alex's live voice and speaking style.</div>
+            <div class="wave-bars">
+              <div class="wave-bar" style="height:18px"></div>
+              <div class="wave-bar" style="height:34px"></div>
+              <div class="wave-bar" style="height:48px"></div>
+              <div class="wave-bar" style="height:26px"></div>
+              <div class="wave-bar" style="height:42px"></div>
+              <div class="wave-bar" style="height:30px"></div>
+              <div class="wave-bar" style="height:46px"></div>
+              <div class="wave-bar" style="height:22px"></div>
+              <div class="wave-bar" style="height:36px"></div>
+              <div class="wave-bar" style="height:16px"></div>
+            </div>
+            <select id="voicePersona" style="margin-bottom:10px">
+              <option>Alex - Friendly (English / Hindi / Odia)</option>
+              <option>Alex - Concise Executive</option>
+            </select>
+          </div>
+          <a class="btn-primary" href="/meetings" style="width:100%">🎙️ Test Voice in Live Session</a>
         </div>
       </div>
 
@@ -64,7 +96,7 @@
     </div>
   </div>
 
-<script src="/static/avtara-shell.js"></script>
+<script src="/static/avtara-shell.js?v=4"></script>
 <script>
 let selectedProvider = 'gemini';
 

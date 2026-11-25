@@ -12,20 +12,25 @@ window.AVTARA = {
       }
     } catch {}
     if (location.hostname === 'localhost' || location.hostname === '127.0.0.1') return '';
-    return (localStorage.getItem('avtara_api_base') || 'https://supplements-ranges-rochester-lips.trycloudflare.com').replace(/\/+$/, '');
+    return (localStorage.getItem('avtara_api_base') || 'https://beverly-exhaust-tell-collect.trycloudflare.com').replace(/\/+$/, '');
   },
   wsUrl(path) {
+    const jwt = localStorage.getItem('avtara_jwt') || '';
+    let fullPath = path;
+    if (jwt && !fullPath.includes('token=')) {
+      fullPath += (fullPath.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(jwt);
+    }
     const base = this.apiBase();
     if (base) {
       const wsBase = base.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
-      return `${wsBase}${path}`;
+      return `${wsBase}${fullPath}`;
     }
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    return `${proto}://${location.host}${path}`;
+    return `${proto}://${location.host}${fullPath}`;
   },
   configureBackend() {
     const cur = this.apiBase();
-    const val = prompt('Enter your AVTARA Python Backend URL (e.g. https://avtara.onrender.com):', cur);
+    const val = prompt('Enter your AVTARA Python Backend URL (e.g. https://...trycloudflare.com):', cur);
     if (val === null) return;
     const clean = val.trim().replace(/\/+$/, '');
     if (clean) localStorage.setItem('avtara_api_base', clean);
@@ -99,11 +104,12 @@ window.AVTARA = {
   },
   async mountShell(activeNav) {
     const nav = [
-      { id: 'meetings', href: '/meetings', icon: '💬', label: 'Assistant & Meetings' },
-      { id: 'agents', href: '/agents', icon: '🧠', label: 'Agent Builder' },
-      { id: 'tasks', href: '/tasks', icon: '📋', label: 'Tasks Board' },
+      { id: 'home', href: '/', icon: '🏠', label: 'Home' },
+      { id: 'meetings', href: '/meetings', icon: '🎥', label: 'Meetings' },
+      { id: 'agents', href: '/agents', icon: '✨', label: 'Agent Builder' },
+      { id: 'tasks', href: '/tasks', icon: '📋', label: 'Tasks' },
       { id: 'connectors', href: '/connectors', icon: '🔌', label: 'Connectors' },
-      { id: 'settings', href: '/settings', icon: '⚙️', label: 'Settings & Models' },
+      { id: 'settings', href: '/settings', icon: '⚙️', label: 'Settings' },
     ];
 
     const sidebar = document.createElement('aside');
@@ -111,13 +117,12 @@ window.AVTARA = {
     sidebar.innerHTML = `
       <div class="sb-top">
         <a class="brand" href="/">
-          <canvas class="avtara-3d-orb" width="22" height="22"></canvas>
+          <span class="brand-mark">A</span>
           <span>AVTARA</span>
         </a>
-        <span id="topEnvBadge" class="env-badge env-staging">STAGING</span>
+        <span id="topEnvBadge" class="env-badge env-staging">LIVE</span>
       </div>
-      <a class="new-chat-btn" href="/meetings"><span>＋</span><span>New Meeting Session</span></a>
-      <div class="sb-section">Workspace</div>
+      <a class="new-chat-btn" href="/meetings"><span>＋</span><span>New Meeting</span></a>
       <nav class="sb-nav">
         ${nav.map(n => `<a href="${n.href}" class="${n.id === activeNav ? 'active' : ''}"><span>${n.icon}</span><span>${n.label}</span></a>`).join('')}
       </nav>
@@ -131,6 +136,13 @@ window.AVTARA = {
       </div>
       <div class="sb-foot">
         <select id="topOrgSelect" class="org-select"></select>
+        <div class="sb-profile">
+          <span class="sb-avatar">M</span>
+          <div style="min-width:0">
+            <div style="font-size:12.5px;font-weight:700;line-height:1.2">Milan</div>
+            <div class="sub" style="font-size:11px">Pro User</div>
+          </div>
+        </div>
       </div>
     `;
 
@@ -140,20 +152,18 @@ window.AVTARA = {
     const header = document.createElement('header');
     header.className = 'workspace-header';
     header.innerHTML = `
-      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-        <select id="hdrOrgSelect" class="org-select" style="width:auto;max-width:155px;padding:4px 8px;font-size:12px" title="Switch Workspace"></select>
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <select id="hdrOrgSelect" class="org-select" style="width:auto;max-width:160px;padding:5px 10px;font-size:12px" title="Switch Workspace"></select>
         <a class="model-pill" href="/settings">
           <span class="status-dot"></span>
-          <span id="topModelLabel">Alex • Enterprise AI</span>
+          <span id="topModelLabel">Gemini Connected</span>
         </a>
       </div>
-      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-        ${location.hostname !== 'localhost' && location.hostname !== '127.0.0.1' ? `<button class="btn" onclick="AVTARA.configureBackend()" style="padding:5px 10px;font-size:12px">${AVTARA.apiBase() ? '🟢 Backend' : '🔗 Backend'}</button>` : ''}
-        <a class="btn" href="/meetings" style="padding:5px 9px;font-size:12px">💬</a>
-        <a class="btn" href="/agents" style="padding:5px 9px;font-size:12px">🧠</a>
-        <a class="btn" href="/tasks" style="padding:5px 9px;font-size:12px">📋</a>
-        <a class="btn" href="/connectors" style="padding:5px 9px;font-size:12px">🔌</a>
-        <a class="btn" href="/settings" style="padding:5px 9px;font-size:12px">⚙️</a>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        ${location.hostname !== 'localhost' && location.hostname !== '127.0.0.1' ? `<button class="btn" onclick="AVTARA.configureBackend()" style="padding:6px 11px;font-size:12px">${AVTARA.apiBase() ? '🟢 Backend' : '🔗 Backend'}</button>` : ''}
+        <a class="hdr-icon-btn" href="/tasks" title="Tasks & Alerts">🔔</a>
+        <a class="hdr-icon-btn" href="/settings" title="Model & Voice Settings">⚙️</a>
+        <a class="hdr-icon-btn" href="/login" title="Account" style="background:linear-gradient(135deg,#2563EB,#4F46E5);color:#fff;border:none;font-weight:700">M</a>
       </div>
     `;
     main.insertBefore(header, main.firstChild);
@@ -173,53 +183,70 @@ window.AVTARA = {
     };
 
     const [health, orgsRes, aiCfg, usage, botSt] = await Promise.all([
-      safeJson('/health', { env: 'cloud', ok: false }),
+      safeJson('/health', {}),
       safeJson('/api/orgs', { orgs: [] }),
-      safeJson('/api/org/ai-config', { provider: 'gemini', model: 'gemini-3.5-flash-lite' }, { headers: this.headers() }),
+      safeJson('/api/org/ai-config', { model: 'gemini-3.8-live' }, { headers: this.headers() }),
       safeJson('/api/org/usage', { used_minutes: 0, limit_minutes: 300 }, { headers: this.headers() }),
       safeJson('/api/meetings/status', { bot: { status: 'idle' } }, { headers: this.headers() }),
     ]);
 
-    const badge = document.getElementById('topEnvBadge');
-    badge.textContent = (health.env || 'staging').toUpperCase();
-    badge.className = 'env-badge ' + (health.env === 'prod' ? 'env-prod' : 'env-staging');
+    const envBadge = document.getElementById('topEnvBadge');
+    if (health.env === 'prod') {
+      envBadge.textContent = 'PROD';
+      envBadge.className = 'env-badge env-prod';
+    } else if (health.env) {
+      envBadge.textContent = health.env.toUpperCase();
+    }
+    const modelLbl = document.getElementById('topModelLabel');
+    if (aiCfg && aiCfg.model) modelLbl.textContent = `Gemini Connected (${aiCfg.model})`;
 
-    document.getElementById('topModelLabel').textContent = `Alex • ${aiCfg.provider.toUpperCase()} (${aiCfg.model})`;
-    document.getElementById('sbQuotaText').textContent = `${usage.used_minutes} / ${usage.limit_minutes}m`;
-    const pct = Math.min(100, Math.round((usage.used_minutes / Math.max(1, usage.limit_minutes)) * 100));
-    document.getElementById('sbQuotaFill').style.width = `${pct}%`;
-    if (botSt.bot && botSt.bot.status && botSt.bot.status !== 'idle') {
-      document.getElementById('sbBotState').textContent = `🟢 Bot in call (${botSt.bot.status})`;
+    const sbText = document.getElementById('sbQuotaText');
+    const sbFill = document.getElementById('sbQuotaFill');
+    if (usage && sbText && sbFill) {
+      sbText.textContent = `${usage.used_minutes || 0} / ${usage.limit_minutes || 300}m`;
+      sbFill.style.width = `${Math.min(100, Math.round(((usage.used_minutes || 0) / Math.max(1, usage.limit_minutes || 300)) * 100))}%`;
+    }
+
+    const sbBot = document.getElementById('sbBotState');
+    if (sbBot && botSt && botSt.bot) {
+      sbBot.textContent = `Bot: ${botSt.bot.status === 'idle' ? 'Standby' : botSt.bot.status}`;
     }
 
     const sel = document.getElementById('topOrgSelect');
     const hdrSel = document.getElementById('hdrOrgSelect');
-    const orgs = (orgsRes.orgs && orgsRes.orgs.length)
-      ? orgsRes.orgs
-      : [{ id: this.getOrgId(), name: 'Default Workspace' }];
-    const optsHtml = orgs.map(o => `<option value="${o.id}">${o.name}</option>`).join('');
-    [sel, hdrSel].filter(Boolean).forEach(el => {
-      el.innerHTML = optsHtml;
-      if ([...el.options].some(o => o.value === this.getOrgId())) {
-        el.value = this.getOrgId();
-      } else {
-        this.setOrgId(el.value);
-      }
-      el.onchange = () => {
-        this.setOrgId(el.value);
-        location.reload();
-      };
-    });
-  },
+    const orgs = orgsRes.orgs || [];
+    if (orgs.length) {
+      const opts = orgs.map(o => `<option value="${o.id}">${o.name}</option>`).join('');
+      sel.innerHTML = opts;
+      if (hdrSel) hdrSel.innerHTML = opts;
+      const savedOrg = localStorage.getItem('avtara_org_id');
+      const cur = (savedOrg && orgs.some(o => o.id === savedOrg)) ? savedOrg : orgs[0].id;
+      this.setOrgId(cur);
+      sel.value = cur;
+      if (hdrSel) hdrSel.value = cur;
+      const activeOrg = orgs.find(o => o.id === cur);
+      const profName = document.querySelector('.sb-profile div > div:first-child');
+      const profAv = document.querySelector('.sb-avatar');
+      if (activeOrg && profName) profName.textContent = activeOrg.name;
+      if (activeOrg && profAv) profAv.textContent = (activeOrg.name || 'M')[0].toUpperCase();
+      const onOrgPick = (v) => { this.setOrgId(v); location.reload(); };
+      sel.onchange = () => onOrgPick(sel.value);
+      if (hdrSel) hdrSel.onchange = () => onOrgPick(hdrSel.value);
+    } else {
+      const defOpt = '<option value="00000000-0000-0000-0000-000000000001">AVTARA Workspace</option>';
+      sel.innerHTML = defOpt;
+      if (hdrSel) hdrSel.innerHTML = defOpt;
+    }
+  }
 };
 
-(() => {
-  const origFetch = window.fetch.bind(window);
-  window.fetch = (input, init) => {
-    const base = window.AVTARA && window.AVTARA.apiBase();
-    if (base && typeof input === 'string' && (input.startsWith('/api/') || input === '/health')) {
-      return origFetch(`${base}${input}`, init);
+(function () {
+  const _origFetch = window.fetch.bind(window);
+  window.fetch = function (input, init) {
+    if (typeof input === 'string' && input.startsWith('/')) {
+      const base = window.AVTARA && window.AVTARA.apiBase();
+      if (base) input = base + input;
     }
-    return origFetch(input, init);
+    return _origFetch(input, init);
   };
 })();

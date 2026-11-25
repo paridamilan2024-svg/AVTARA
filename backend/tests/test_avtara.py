@@ -887,6 +887,131 @@ class TestAvtaraSaaS(unittest.TestCase):
         self.assertEqual(dep["flow_api_name"], "My_IT_Lead_Flow")
         self.assertTrue(mock_sf.called)
 
+    def test_strict_auth_jwt_cross_tenant_and_rbac(self) -> None:
+        from app.auth import create_session_token
+
+        login_a = self.client.post(
+            "/api/auth/login-org",
+            json={"name": "TenantA", "owner_key": "alice@tenanta.com"},
+        ).json()
+        login_b = self.client.post(
+            "/api/auth/login-org",
+            json={"name": "TenantB", "owner_key": "bob@tenantb.com"},
+        ).json()
+        org_a = login_a["org"]["id"]
+        org_b = login_b["org"]["id"]
+        tok_a = login_a["token"]
+
+        # 1. Under STRICT_AUTH=1, unauthenticated and invalid-JWT requests are rejected (401)
+        with patch.dict(os.environ, {"STRICT_AUTH": "1"}):
+            unauth = self.client.get("/api/tasks", headers={"X-Org-Id": org_a})
+            self.assertEqual(unauth.status_code, 401)
+            bad_tok = self.client.get("/api/tasks", headers={"Authorization": "Bearer forged.jwt.token"})
+            self.assertEqual(bad_tok.status_code, 401)
+
+            # 2. Cross-tenant spoofing: Alice's valid JWT + X-Org-Id=org_b is blocked (403)
+            spoof = self.client.get(
+                "/api/tasks",
+                headers={"Authorization": f"Bearer {tok_a}", "X-Org-Id": org_b},
+            )
+            self.assertEqual(spoof.status_code, 403)
+
+            # 3. Valid JWT accesses own org_a
+            ok_own = self.client.get("/api/tasks", headers={"Authorization": f"Bearer {tok_a}"})
+            self.assertEqual(ok_own.status_code, 200)
+            self.assertEqual(ok_own.json()["org_id"], org_a)
+
+            # 4. RBAC: viewer/member cannot modify AI config (403), owner can (200)
+            self.client.post(
+                "/api/org/members",
+                headers={"Authorization": f"Bearer {tok_a}"},
+                json={"user_id": "viewer@tenanta.com", "email": "viewer@tenanta.com", "role": "viewer"},
+            )
+            tok_viewer = create_session_token("viewer@tenanta.com", org_a, role="viewer")
+            denied = self.client.post(
+                "/api/org/ai-config",
+                headers={"Authorization": f"Bearer {tok_viewer}"},
+                json={"provider": "gemini", "model": "gemini-3.5-flash-lite", "api_key": ""},
+            )
+            self.assertEqual(denied.status_code, 403)
+            allowed = self.client.post(
+                "/api/org/ai-config",
+                headers={"Authorization": f"Bearer {tok_a}"},
+                json={"provider": "gemini", "model": "gemini-3.5-flash-lite", "api_key": ""},
+            )
+            self.assertEqual(allowed.status_code, 200)
+
+    def test_controlled_tool_contracts_idempotency_and_no_raw_soql(self) -> None:
+        from app.tool_contracts import execute_controlled_tool
+        from app import salesforce_service
+
+        org_id = self.client.post("/api/orgs", json={"name": "ContractCorp"}).json()["org"]["id"]
+
+        # 1. Raw SOQL is deterministically blocked
+        blocked_soql = execute_controlled_tool(
+            org_id,
+            "query_salesforce",
+            {"soql": "SELECT Id FROM User"},
+            actor="alice@contract.com",
+            role="owner",
+        )
+        self.assertFalse(blocked_soql["ok"])
+        self.assertIn("Raw SOQL is blocked", blocked_soql["error"])
+
+        # 2. Disallowed object_name is blocked by Pydantic schema
+        blocked_obj = execute_controlled_tool(
+            org_id,
+            "query_salesforce",
+            {"object_name": "PermissionSet", "query_type": "count"},
+            actor="alice@contract.com",
+            role="owner",
+        )
+        self.assertFalse(blocked_obj["ok"])
+
+        # 3. Parameterized query_salesforce builds safe SOQL deterministically
+        with patch("app.tool_contracts.sf_rest_api", return_value={"ok": True, "totalSize": 4}) as mock_sf:
+            res_sf = execute_controlled_tool(
+                org_id,
+                "query_salesforce",
+                {"object_name": "Opportunity", "query_type": "count", "date_filter": "TODAY"},
+                actor="alice@contract.com",
+                role="owner",
+            )
+        self.assertTrue(res_sf["ok"])
+        self.assertEqual(res_sf["compiled_soql"], "SELECT COUNT() FROM Opportunity WHERE CreatedDate = TODAY")
+        self.assertTrue(mock_sf.called)
+
+        # 4. Viewer role cannot run mutating tools (RBAC outside Gemini)
+        denied_mut = execute_controlled_tool(
+            org_id,
+            "schedule_meeting",
+            {"title": "Exec Sync", "start_at": "2027-01-10T10:00:00+05:30"},
+            actor="viewer@contract.com",
+            role="viewer",
+        )
+        self.assertFalse(denied_mut["ok"])
+        self.assertIn("Permission denied", denied_mut["error"])
+
+        # 5. Idempotency key deduplicates repeated schedule_meeting mutations
+        first = execute_controlled_tool(
+            org_id,
+            "schedule_meeting",
+            {"title": "Q1 Kickoff", "start_at": "2027-01-15T11:00:00+05:30", "idempotency_key": "k-123"},
+            actor="alice@contract.com",
+            role="owner",
+        )
+        second = execute_controlled_tool(
+            org_id,
+            "schedule_meeting",
+            {"title": "Q1 Kickoff", "start_at": "2027-01-15T11:00:00+05:30", "idempotency_key": "k-123"},
+            actor="alice@contract.com",
+            role="owner",
+        )
+        self.assertTrue(first["ok"])
+        self.assertTrue(second["deduplicated"])
+        self.assertEqual(len(store.list_scheduled_meetings(org_id)), 1)
+        self.assertGreaterEqual(len(store.list_tool_executions(org_id)), 4)
+
 
 if __name__ == "__main__":
     unittest.main()
