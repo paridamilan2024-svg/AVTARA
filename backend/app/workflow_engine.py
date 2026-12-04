@@ -42,6 +42,8 @@ def default_workflow_graph() -> dict[str, Any]:
 
 
 def _ensure_table() -> None:
+    if store.use_supabase():
+        return
     store.init_db()
     with store._lock, store._conn() as c:
         c.execute(
@@ -59,9 +61,13 @@ def _ensure_table() -> None:
 
 
 def get_org_workflow(org_id: str) -> dict[str, Any]:
-    _ensure_table()
-    with store._lock, store._conn() as c:
-        row = c.execute("SELECT * FROM org_workflows WHERE org_id = ?", (org_id,)).fetchone()
+    if store.use_supabase():
+        rows = store._sb_get("org_workflows", {"org_id": f"eq.{org_id}", "limit": "1"})
+        row = rows[0] if rows else None
+    else:
+        _ensure_table()
+        with store._lock, store._conn() as c:
+            row = c.execute("SELECT * FROM org_workflows WHERE org_id = ?", (org_id,)).fetchone()
     if not row:
         d = default_workflow_graph()
         return {"org_id": org_id, **d, "updated_at": ""}
@@ -82,10 +88,31 @@ def save_org_workflow(
     edges: list[dict[str, Any]],
     published: bool = True,
 ) -> dict[str, Any]:
-    _ensure_table()
     store.ensure_org(org_id)
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     clean_name = (name or "AVTARA Enterprise Alex Workflow").strip()
+    if store.use_supabase():
+        store._sb_upsert(
+            "org_workflows",
+            {
+                "org_id": org_id,
+                "name": clean_name,
+                "nodes_json": json.dumps(nodes),
+                "edges_json": json.dumps(edges),
+                "published": bool(published),
+                "updated_at": now,
+            },
+            on_conflict="org_id",
+        )
+        return {
+            "org_id": org_id,
+            "name": clean_name,
+            "nodes": nodes,
+            "edges": edges,
+            "published": bool(published),
+            "updated_at": now,
+        }
+    _ensure_table()
     with store._lock, store._conn() as c:
         c.execute(
             """
@@ -216,6 +243,8 @@ def run_workflow_preview(org_id: str, message: str, dry_run: bool = True) -> dic
 # ---------------------------------------------------------------------------
 
 def _ensure_custom_flows_table() -> None:
+    if store.use_supabase():
+        return
     store.init_db()
     with store._lock, store._conn() as c:
         c.execute(
@@ -289,6 +318,9 @@ def _row_to_custom_flow(row: Any) -> dict[str, Any]:
 
 
 def list_custom_flows(org_id: str) -> list[dict[str, Any]]:
+    if store.use_supabase():
+        rows = store._sb_get("org_custom_flows", {"org_id": f"eq.{org_id}", "order": "id.desc"})
+        return [_row_to_custom_flow(r) for r in rows]
     _ensure_custom_flows_table()
     with store._lock, store._conn() as c:
         rows = c.execute(
@@ -299,6 +331,9 @@ def list_custom_flows(org_id: str) -> list[dict[str, Any]]:
 
 
 def get_custom_flow(org_id: str, flow_id: int) -> dict[str, Any] | None:
+    if store.use_supabase():
+        rows = store._sb_get("org_custom_flows", {"id": f"eq.{flow_id}", "org_id": f"eq.{org_id}", "limit": "1"})
+        return _row_to_custom_flow(rows[0]) if rows else None
     _ensure_custom_flows_table()
     with store._lock, store._conn() as c:
         row = c.execute(
@@ -319,10 +354,43 @@ def save_custom_flow(
     published: bool = True,
     sf_flow_api_name: str | None = None,
 ) -> dict[str, Any]:
-    _ensure_custom_flows_table()
     store.ensure_org(org_id)
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     clean_name = (name or "Untitled Automation Flow").strip()
+    if store.use_supabase():
+        if flow_id:
+            existing_rows = store._sb_get("org_custom_flows", {"id": f"eq.{flow_id}", "org_id": f"eq.{org_id}", "limit": "1"})
+            if existing_rows:
+                api_name = existing_rows[0].get("sf_flow_api_name", "") if sf_flow_api_name is None else sf_flow_api_name
+                updated = store._sb_patch(
+                    "org_custom_flows",
+                    {"id": f"eq.{flow_id}", "org_id": f"eq.{org_id}"},
+                    {
+                        "name": clean_name,
+                        "description": description,
+                        "nodes_json": json.dumps(nodes),
+                        "edges_json": json.dumps(edges),
+                        "published": bool(published),
+                        "sf_flow_api_name": api_name,
+                        "updated_at": now,
+                    },
+                )
+                return _row_to_custom_flow(updated[0])
+        created = store._sb_post(
+            "org_custom_flows",
+            {
+                "org_id": org_id,
+                "name": clean_name,
+                "description": description,
+                "nodes_json": json.dumps(nodes),
+                "edges_json": json.dumps(edges),
+                "published": bool(published),
+                "sf_flow_api_name": sf_flow_api_name or "",
+                "updated_at": now,
+            },
+        )
+        return _row_to_custom_flow(created[0])
+    _ensure_custom_flows_table()
     with store._lock, store._conn() as c:
         if flow_id:
             existing = c.execute(
@@ -353,6 +421,9 @@ def save_custom_flow(
 
 
 def delete_custom_flow(org_id: str, flow_id: int) -> bool:
+    if store.use_supabase():
+        rows = store._sb_delete("org_custom_flows", {"id": f"eq.{flow_id}", "org_id": f"eq.{org_id}"})
+        return len(rows) > 0
     _ensure_custom_flows_table()
     with store._lock, store._conn() as c:
         cur = c.execute("DELETE FROM org_custom_flows WHERE id = ? AND org_id = ?", (flow_id, org_id))

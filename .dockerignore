@@ -9,4 +9,7 @@ __pycache__
 !.env.staging.example
 .git
 node_modules
+**/node_modules
+**/.pytest_cache
+**/__pycache__
 backend/data/*.db

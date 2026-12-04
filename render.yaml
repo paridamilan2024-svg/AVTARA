@@ -2,19 +2,27 @@ services:
   - type: web
     name: avtara-backend
     runtime: docker
-    plan: free
+    plan: starter # Note: free Render instances sleep on idle and drop live WebSockets
     dockerfilePath: ./Dockerfile
     healthCheckPath: /health
     envVars:
       - key: APP_ENV
         value: prod
+      - key: STRICT_AUTH
+        value: "1"
       - key: GOOGLE_API_KEY
         sync: false
       - key: SUPABASE_URL
         sync: false
       - key: SUPABASE_ANON_KEY
         sync: false
-      - key: SUPABASE_SERVICE_KEY
+      - key: SUPABASE_SERVICE_ROLE_KEY
         sync: false
-      - key: AVTARA_SECRET_KEY
+      - key: AUTH_SECRET
         generateValue: true
+      - key: ENCRYPTION_KEY
+        sync: false # 32-byte URL-safe base64 Fernet key (Fernet.generate_key())
+      - key: CORS_ORIGINS
+        value: https://avtara-ai-202611.web.app,https://avtara-ai-202611.firebaseapp.com
+      - key: PLATFORM_ADMIN_EMAILS
+        sync: false

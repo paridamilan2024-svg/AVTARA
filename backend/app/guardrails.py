@@ -18,6 +18,8 @@ DEFAULT_GUARDRAILS: dict[str, Any] = {
 
 
 def _ensure_table() -> None:
+    if store.use_supabase():
+        return
     store.init_db()
     with store._lock, store._conn() as c:
         c.execute(
@@ -32,9 +34,13 @@ def _ensure_table() -> None:
 
 
 def get_guardrails(org_id: str) -> dict[str, Any]:
-    _ensure_table()
-    with store._lock, store._conn() as c:
-        row = c.execute("SELECT policy_json, updated_at FROM org_guardrails WHERE org_id = ?", (org_id,)).fetchone()
+    if store.use_supabase():
+        rows = store._sb_get("org_guardrails", {"org_id": f"eq.{org_id}", "limit": "1"})
+        row = rows[0] if rows else None
+    else:
+        _ensure_table()
+        with store._lock, store._conn() as c:
+            row = c.execute("SELECT policy_json, updated_at FROM org_guardrails WHERE org_id = ?", (org_id,)).fetchone()
     if not row:
         return {"org_id": org_id, **DEFAULT_GUARDRAILS, "updated_at": ""}
     try:
@@ -45,11 +51,18 @@ def get_guardrails(org_id: str) -> dict[str, Any]:
 
 
 def save_guardrails(org_id: str, updates: dict[str, Any]) -> dict[str, Any]:
-    _ensure_table()
     store.ensure_org(org_id)
     cur = get_guardrails(org_id)
     merged = {k: bool(updates[k]) if k in updates else bool(cur.get(k, v)) for k, v in DEFAULT_GUARDRAILS.items()}
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    if store.use_supabase():
+        store._sb_upsert(
+            "org_guardrails",
+            {"org_id": org_id, "policy_json": json.dumps(merged), "updated_at": now},
+            on_conflict="org_id",
+        )
+        return {"org_id": org_id, **merged, "updated_at": now}
+    _ensure_table()
     with store._lock, store._conn() as c:
         c.execute(
             """

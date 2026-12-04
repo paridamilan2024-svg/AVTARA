@@ -26,6 +26,16 @@ def _detect_platform(url: str) -> str:
     return "google_meet"
 
 
+def _default_tz() -> ZoneInfo | timezone:
+    import os
+
+    tz_name = os.getenv("AVTARA_DEFAULT_TZ", "Asia/Kolkata").strip() or "Asia/Kolkata"
+    try:
+        return ZoneInfo(tz_name)
+    except Exception:
+        return timezone.utc
+
+
 def _parse_ics_dt(raw: str, tzid: str = "") -> datetime | None:
     val = raw.strip()
     is_utc = val.endswith("Z")
@@ -40,7 +50,7 @@ def _parse_ics_dt(raw: str, tzid: str = "") -> datetime | None:
                     return dt.replace(tzinfo=ZoneInfo(tzid)).astimezone()
                 except Exception:
                     pass
-            return dt.astimezone()
+            return dt.replace(tzinfo=_default_tz()).astimezone()
         except ValueError:
             continue
     return None
@@ -83,13 +93,76 @@ def parse_ics_events(ics_text: str) -> list[dict]:
     return events
 
 
+def _sync_gcal_api_events(org_id: str) -> int:
+    """Pull upcoming events directly from Google Calendar API v3 (zero .ics cache delay) when OAuth is connected."""
+    import json
+    import os
+    from urllib.parse import urlencode
+
+    token = _get_org_gcal_access_token(org_id)
+    if not token:
+        return 0
+    cal_id = os.getenv("GOOGLE_CALENDAR_ID", "primary").strip() or "primary"
+    time_min = (datetime.now(timezone.utc) - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    qs = urlencode({"timeMin": time_min, "singleEvents": "true", "orderBy": "startTime", "maxResults": "25"})
+    req = urllib.request.Request(
+        f"https://www.googleapis.com/calendar/v3/calendars/{cal_id}/events?{qs}",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    with urllib.request.urlopen(req, timeout=15) as r:
+        data = json.loads(r.read().decode("utf-8"))
+    count = 0
+    for item in data.get("items") or []:
+        if item.get("status") == "cancelled":
+            continue
+        start_raw = (item.get("start") or {}).get("dateTime") or ""
+        end_raw = (item.get("end") or {}).get("dateTime") or ""
+        if not start_raw:
+            continue
+        blob = " ".join([
+            str(item.get("hangoutLink") or ""),
+            str(item.get("location") or ""),
+            str(item.get("description") or ""),
+            json.dumps(item.get("conferenceData") or {}),
+        ])
+        urls = _MEET_RE.findall(blob)
+        if not urls:
+            continue
+        meet_url = urls[0].rstrip(".,;)\"'")
+        gid = str(item.get("id") or "")
+        uid = str(item.get("iCalUID") or (f"{gid}@google.com" if gid else f"gcal-{meet_url}"))
+        title = str(item.get("summary") or "Scheduled Meeting").strip()
+        store.upsert_scheduled_meeting(
+            org_id,
+            uid,
+            title,
+            meet_url,
+            _detect_platform(meet_url),
+            start_raw,
+            end_raw,
+            gcal_event_id=gid,
+        )
+        count += 1
+    return count
+
+
 def sync_org_calendar(org_id: str) -> dict:
     cfg = store.get_calendar_config(org_id)
     url = (cfg.get("ical_url") or "").strip()
-    if not url:
-        return {"ok": False, "synced": 0, "error": "No iCal URL configured."}
+    api_synced = 0
     try:
-        with urllib.request.urlopen(url, timeout=15) as r:
+        api_synced = _sync_gcal_api_events(org_id)
+    except Exception:
+        api_synced = 0
+    if not url:
+        if api_synced > 0:
+            return {"ok": True, "synced": api_synced, "source": "google_calendar_api"}
+        return {"ok": False, "synced": 0, "error": "No iCal URL or Google Calendar OAuth configured."}
+    try:
+        from .config import validate_public_url
+
+        safe_url = validate_public_url(url)
+        with urllib.request.urlopen(safe_url, timeout=15) as r:
             ics = r.read().decode("utf-8", errors="replace")
         events = parse_ics_events(ics)
         for ev in events:
@@ -97,32 +170,52 @@ def sync_org_calendar(org_id: str) -> dict:
             store.upsert_scheduled_meeting(
                 org_id, ev["uid"], ev["title"], ev["meet_url"], ev["platform"], ev["start_at"], ev["end_at"], gcal_event_id=g_id
             )
-        return {"ok": True, "synced": len(events)}
+        return {"ok": True, "synced": len(events) + api_synced, "gcal_api_synced": api_synced}
     except Exception as exc:
+        if api_synced > 0:
+            return {"ok": True, "synced": api_synced, "gcal_api_synced": api_synced, "ical_warning": str(exc)}
         return {"ok": False, "synced": 0, "error": str(exc)}
 
 
-def build_gcal_oauth_url(org_id: str, redirect_uri: str) -> str:
-    """Build the 1-click Google Calendar OAuth consent URL for a client workspace."""
+def build_gcal_oauth_url(
+    org_id: str,
+    redirect_uri: str,
+    state: str = "",
+    code_challenge: str = "",
+    include_workspace: bool = True,
+) -> str:
+    """Build the 1-click Google OAuth consent URL (Calendar + optional Gmail, Drive, Docs, Sheets)."""
     import os
     from urllib.parse import urlencode
 
     cid = os.getenv("GOOGLE_CLIENT_ID", "").strip()
     if not cid:
         raise ValueError("GOOGLE_CLIENT_ID is not configured on the server.")
-    params = urlencode({
+    scopes = ["https://www.googleapis.com/auth/calendar.events"]
+    if include_workspace:
+        scopes.extend([
+            "https://www.googleapis.com/auth/gmail.send",
+            "https://www.googleapis.com/auth/gmail.readonly",
+            "https://www.googleapis.com/auth/drive.file",
+            "https://www.googleapis.com/auth/spreadsheets",
+        ])
+    query: dict[str, str] = {
         "client_id": cid,
         "redirect_uri": redirect_uri,
         "response_type": "code",
-        "scope": "https://www.googleapis.com/auth/calendar.events",
+        "scope": " ".join(scopes),
         "access_type": "offline",
         "prompt": "consent",
-        "state": org_id,
-    })
+        "state": state or org_id,
+    }
+    if code_challenge:
+        query["code_challenge"] = code_challenge
+        query["code_challenge_method"] = "S256"
+    params = urlencode(query)
     return f"https://accounts.google.com/o/oauth2/v2/auth?{params}"
 
 
-def exchange_gcal_oauth_code(org_id: str, code: str, redirect_uri: str) -> dict:
+def exchange_gcal_oauth_code(org_id: str, code: str, redirect_uri: str, code_verifier: str = "") -> dict:
     """Exchange OAuth code for refresh_token and store encrypted per org_id."""
     import json
     import os
@@ -132,13 +225,16 @@ def exchange_gcal_oauth_code(org_id: str, code: str, redirect_uri: str) -> dict:
     csec = os.getenv("GOOGLE_CLIENT_SECRET", "").strip()
     if not cid or not csec:
         raise ValueError("GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET not configured.")
-    body = urlencode({
+    form: dict[str, str] = {
         "code": code,
         "client_id": cid,
         "client_secret": csec,
         "redirect_uri": redirect_uri,
         "grant_type": "authorization_code",
-    }).encode("utf-8")
+    }
+    if code_verifier:
+        form["code_verifier"] = code_verifier
+    body = urlencode(form).encode("utf-8")
     req = urllib.request.Request(
         "https://oauth2.googleapis.com/token",
         data=body,
@@ -241,6 +337,12 @@ def _insert_google_calendar_event(
         "html_link": created.get("htmlLink", ""),
         "meet_url": created.get("hangoutLink", "") or meet_url,
         "attendees": [a.get("email") for a in created.get("attendees", []) if a.get("email")],
+        "receipt": {
+            "type": "calendar_event_url",
+            "id": created.get("id", ""),
+            "url": created.get("htmlLink", ""),
+            "meet_url": created.get("hangoutLink", "") or meet_url,
+        },
     }
 
 
@@ -270,16 +372,40 @@ def _patch_google_calendar_event(
     return {"gcal_auto_added": True, "gcal_event_id": updated.get("id", event_id), "meet_url": updated.get("hangoutLink", "")}
 
 
-def schedule_meeting(org_id: str, title: str, meet_url: str, start_at: str) -> dict:
+def schedule_meeting(
+    org_id: str,
+    title: str,
+    meet_url: str,
+    start_at: str,
+    guests: list[str] | str | None = None,
+) -> dict:
     """Schedule a meeting in AVTARA (and auto-add to Google Calendar if configured) so Alex auto-joins."""
     dt = datetime.fromisoformat(start_at.strip())
     if dt.tzinfo is None:
-        dt = dt.astimezone()
+        dt = dt.replace(tzinfo=_default_tz())
     start_iso = dt.isoformat(timespec="seconds")
     clean_title = title.strip() or "Scheduled Meeting"
     clean_url = meet_url.strip()
 
-    gcal = _insert_google_calendar_event(clean_title, dt, dt + timedelta(minutes=30), clean_url, org_id=org_id)
+    guest_list: list[str] = []
+    if isinstance(guests, str):
+        guest_list.extend(re.findall(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", guests))
+    elif isinstance(guests, list):
+        for g in guests:
+            guest_list.extend(re.findall(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", str(g or "")))
+    # Also auto-extract any email addresses mentioned in the title (e.g. "Meeting with user@gmail.com")
+    for em in re.findall(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", clean_title):
+        if em not in guest_list:
+            guest_list.append(em)
+
+    gcal = _insert_google_calendar_event(
+        clean_title,
+        dt,
+        dt + timedelta(minutes=30),
+        clean_url,
+        guests=guest_list or None,
+        org_id=org_id,
+    )
     final_url = gcal.get("meet_url") or clean_url
 
     cfg = store.get_calendar_config(org_id)
@@ -315,23 +441,23 @@ def schedule_meeting(org_id: str, title: str, meet_url: str, start_at: str) -> d
 
 def reschedule_meeting(org_id: str, title_query: str, new_start_at: str = "", new_title: str = "") -> dict:
     """Update the start time and/or title of a scheduled meeting in AVTARA and Google Calendar."""
-    meetings = store.list_scheduled_meetings(org_id, limit=20)
+    meetings = store.list_scheduled_meetings(org_id, limit=50, upcoming_only=True) or store.list_scheduled_meetings(org_id, limit=100)
     if not meetings:
         return {"ok": False, "error": "No scheduled meetings found to update."}
 
     q = (title_query or "").strip().lower()
     target = None
     if q:
-        matches = [m for m in reversed(meetings) if q in (m.get("title") or "").lower()]
+        matches = [m for m in sorted(meetings, key=lambda x: x.get("id", 0), reverse=True) if q in (m.get("title") or "").lower()]
         with_id = [m for m in matches if m.get("gcal_event_id") or (m.get("uid") or "").endswith("@google.com")]
         target = with_id[0] if with_id else (matches[0] if matches else None)
     if not target:
-        target = max(meetings, key=lambda m: (bool(m.get("gcal_event_id")), m.get("id", 0)))
+        target = max(meetings, key=lambda m: (m.get("id", 0), bool(m.get("gcal_event_id"))))
 
     raw_start = (new_start_at or "").strip() or target["start_at"]
     dt = datetime.fromisoformat(raw_start)
     if dt.tzinfo is None:
-        dt = dt.astimezone()
+        dt = dt.replace(tzinfo=_default_tz())
     start_iso = dt.isoformat(timespec="seconds")
     final_title = (new_title or "").strip() or target["title"] or "Scheduled Meeting"
 
@@ -362,6 +488,12 @@ def reschedule_meeting(org_id: str, title_query: str, new_start_at: str = "", ne
         "",
         gcal_event_id=gcal.get("gcal_event_id", event_id),
     )
+    if new_start_at and target.get("id"):
+        try:
+            if store.use_supabase():
+                store._sb_patch("scheduled_meetings", {"id": f"eq.{int(target['id'])}"}, {"joined": False})
+        except Exception:
+            pass
     return {
         "ok": True,
         "uid": target["uid"],
@@ -381,18 +513,30 @@ def add_guest_to_meeting(org_id: str, email: str, title_query: str = "") -> dict
     if clean_email.lower().endswith(("@gmai.com", "@gmail.cpm")):
         clean_email = clean_email.rsplit("@", 1)[0] + "@gmail.com"
 
-    meetings = store.list_scheduled_meetings(org_id, limit=20)
+    upcoming = store.list_scheduled_meetings(org_id, limit=50, upcoming_only=True)
+    all_meetings = store.list_scheduled_meetings(org_id, limit=100)
+    meetings = upcoming or all_meetings
     if not meetings:
         return {"ok": False, "error": "No scheduled meeting found to add this member to."}
 
     q = (title_query or "").strip().lower()
     target = None
     if q:
-        matches = [m for m in reversed(meetings) if q in (m.get("title") or "").lower()]
-        with_id = [m for m in matches if m.get("gcal_event_id") or (m.get("uid") or "").endswith("@google.com")]
-        target = with_id[0] if with_id else (matches[0] if matches else None)
+        # Always check upcoming meetings first (newest by id), then fall back to all meetings (newest by id)
+        for pool in (upcoming, all_meetings):
+            if not pool:
+                continue
+            matches = [
+                m
+                for m in sorted(pool, key=lambda x: int(x.get("id") or 0), reverse=True)
+                if q in (m.get("title") or "").lower()
+            ]
+            if matches:
+                with_id = [m for m in matches if m.get("gcal_event_id") or (m.get("uid") or "").endswith("@google.com")]
+                target = with_id[0] if with_id else matches[0]
+                break
     if not target:
-        target = max(meetings, key=lambda m: (bool(m.get("gcal_event_id")), m.get("id", 0)))
+        target = max(meetings, key=lambda m: (bool(m.get("gcal_event_id")), int(m.get("id") or 0)))
 
     event_id = target.get("gcal_event_id") or ""
     if not event_id and (target.get("uid") or "").endswith("@google.com"):
@@ -442,18 +586,22 @@ def get_meeting_guests(org_id: str, title_query: str = "") -> dict:
     import json
     import os
 
-    meetings = store.list_scheduled_meetings(org_id, limit=20)
+    meetings = store.list_scheduled_meetings(org_id, limit=50, upcoming_only=True) or store.list_scheduled_meetings(org_id, limit=100)
     if not meetings:
         return {"ok": False, "error": "No scheduled meetings found."}
 
     q = (title_query or "").strip().lower()
     target = None
     if q:
-        matches = [m for m in reversed(meetings) if q in (m.get("title") or "").lower()]
+        matches = [
+            m
+            for m in sorted(meetings, key=lambda x: int(x.get("id") or 0), reverse=True)
+            if q in (m.get("title") or "").lower()
+        ]
         with_id = [m for m in matches if m.get("gcal_event_id") or (m.get("uid") or "").endswith("@google.com")]
         target = with_id[0] if with_id else (matches[0] if matches else None)
     if not target:
-        target = max(meetings, key=lambda m: (bool(m.get("gcal_event_id")), m.get("id", 0)))
+        target = max(meetings, key=lambda m: (bool(m.get("gcal_event_id")), int(m.get("id") or 0)))
 
     event_id = target.get("gcal_event_id") or ""
     if not event_id and (target.get("uid") or "").endswith("@google.com"):
@@ -497,8 +645,9 @@ def cancel_meeting(org_id: str, title_query: str = "", date_query: str = "") -> 
 
     tq = (title_query or "").strip().lower()
     dq = (date_query or "").strip().lower()
+    newest_first = sorted(meetings, key=lambda x: int(x.get("id") or 0), reverse=True)
     target = None
-    for m in reversed(meetings):
+    for m in newest_first:
         m_title = (m.get("title") or "").lower()
         m_start = (m.get("start_at") or "").lower()
         title_ok = (not tq) or (tq in m_title)
@@ -511,7 +660,7 @@ def cancel_meeting(org_id: str, title_query: str = "", date_query: str = "") -> 
     if not target and tq:
         return {"ok": False, "error": f"No scheduled meeting found matching '{title_query}'."}
     if not target:
-        target = meetings[-1]
+        target = newest_first[0]
 
     event_id = target.get("gcal_event_id") or (target.get("uid") or "").removesuffix("@google.com")
     gcal_deleted = False
@@ -548,18 +697,27 @@ def invite_guest(org_id: str, email: str, title: str, meet_url: str, start_at: s
 
     dt = datetime.fromisoformat(start_at.strip())
     if dt.tzinfo is None:
-        dt = dt.astimezone()
+        dt = dt.replace(tzinfo=_default_tz())
     dt_utc = dt.astimezone(timezone.utc)
     dt_end_utc = dt_utc + timedelta(minutes=30)
     clean_email = email.strip()
     clean_title = (title or "AVTARA Meeting").strip()
     clean_url = (meet_url or "").strip()
 
-    # Reuse & PATCH existing meeting in place if one already exists with the same title
+    # Reuse & PATCH existing meeting in place ONLY if title AND start time (within 15 min) match
     for m in store.list_scheduled_meetings(org_id, limit=25):
         m_title = (m.get("title") or "").strip()
         same_title = bool(clean_title and m_title and m_title.lower() == clean_title.lower())
-        if same_title:
+        if not same_title:
+            continue
+        try:
+            m_dt = datetime.fromisoformat(str(m.get("start_at") or "").strip())
+            if m_dt.tzinfo is None:
+                m_dt = m_dt.replace(tzinfo=_default_tz())
+            same_slot = abs((m_dt.astimezone(timezone.utc) - dt_utc).total_seconds()) <= 900
+        except Exception:
+            same_slot = False
+        if same_slot:
             patched = add_guest_to_meeting(org_id, clean_email, title_query=m_title)
             if "google_calendar_invite_url" not in patched:
                 gcal_params = urlencode({
@@ -634,7 +792,7 @@ def check_and_auto_join_all() -> None:
     for cfg in store.list_all_auto_join_calendars():
         org_id = cfg["org_id"]
         lead = timedelta(minutes=int(cfg.get("lead_minutes", 1)))
-        for m in store.list_scheduled_meetings(org_id, limit=20):
+        for m in store.list_scheduled_meetings(org_id, limit=50, upcoming_only=True):
             if m.get("joined"):
                 dispatched_urls.add(m["meet_url"])
                 continue
@@ -649,7 +807,30 @@ def check_and_auto_join_all() -> None:
                 continue
             if (start_dt - lead) <= now <= (start_dt + timedelta(minutes=20)):
                 try:
-                    attendee_service.join_meeting(org_id, m["meet_url"])
+                    # If this scheduled meeting is an Interview, dispatch Kriti via start_interview_bot
+                    joined_as_interview = False
+                    try:
+                        from .interview_service import list_interviews, start_interview_bot
+
+                        norm_target = attendee_service._norm_meet_url(m["meet_url"])
+                        matching_iv = next(
+                            (
+                                iv
+                                for iv in list_interviews(org_id)
+                                if iv.get("meet_url")
+                                and attendee_service._norm_meet_url(iv["meet_url"]) == norm_target
+                                and (iv.get("status") or "") not in ("completed", "cancelled")
+                            ),
+                            None,
+                        )
+                        if matching_iv:
+                            start_interview_bot(org_id, int(matching_iv["id"]))
+                            joined_as_interview = True
+                    except Exception as iv_exc:
+                        print(f"[AVTARA INTERVIEW AUTO-JOIN FALLBACK] {iv_exc!r}", flush=True)
+
+                    if not joined_as_interview:
+                        attendee_service.join_meeting(org_id, m["meet_url"])
                     store.mark_meeting_joined(m["id"])
                     dispatched_urls.add(m["meet_url"])
                 except Exception as exc:

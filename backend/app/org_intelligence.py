@@ -21,6 +21,8 @@ def _now() -> str:
 
 
 def _conn() -> sqlite3.Connection:
+    if store.use_supabase():
+        raise RuntimeError("SQLite org_intelligence accessed while Supabase is enabled")
     db_file = store._db_path()
     db_file.parent.mkdir(parents=True, exist_ok=True)
     c = sqlite3.connect(str(db_file), check_same_thread=False)
@@ -53,6 +55,11 @@ def record_learned_lesson(org_id: str, category: str, rule_text: str) -> dict[st
     if not clean:
         return {"ok": False}
     cat = (category or "pattern").strip().lower()
+    if store.use_supabase():
+        dup = store._sb_get("org_learned_rules", {"org_id": f"eq.{org_id}", "rule_text": f"eq.{clean}", "limit": "1"})
+        if not dup:
+            store._sb_post("org_learned_rules", {"org_id": org_id, "category": cat, "rule_text": clean})
+        return {"ok": True, "category": cat, "rule": clean}
     with _conn() as c:
         dup = c.execute(
             "SELECT id FROM org_learned_rules WHERE org_id = ? AND rule_text = ? LIMIT 1",
@@ -67,6 +74,11 @@ def record_learned_lesson(org_id: str, category: str, rule_text: str) -> dict[st
 
 
 def list_learned_lessons(org_id: str, limit: int = 20) -> list[dict[str, Any]]:
+    if store.use_supabase():
+        return store._sb_get(
+            "org_learned_rules",
+            {"org_id": f"eq.{org_id}", "order": "id.desc", "limit": str(limit), "select": "id,category,rule_text,created_at"},
+        )
     with _conn() as c:
         rows = c.execute(
             "SELECT id, category, rule_text, created_at FROM org_learned_rules WHERE org_id = ? ORDER BY id DESC LIMIT ?",
@@ -150,6 +162,13 @@ def analyze_company_context(org_id: str) -> dict[str, Any]:
 
     summary = "\n".join(lines)
     now = _now()
+    if store.use_supabase():
+        store._sb_upsert(
+            "org_intelligence_profiles",
+            {"org_id": org_id, "summary": summary, "details_json": json.dumps(details), "updated_at": now},
+            on_conflict="org_id",
+        )
+        return {"ok": True, "org_id": org_id, "summary": summary, "details": details, "updated_at": now}
     with _conn() as c:
         c.execute(
             """INSERT INTO org_intelligence_profiles (org_id, summary, details_json, updated_at)
@@ -165,11 +184,15 @@ def analyze_company_context(org_id: str) -> dict[str, Any]:
 
 def get_org_profile(org_id: str) -> dict[str, Any]:
     """Return the cached company intelligence profile, or build one on first access."""
-    with _conn() as c:
-        row = c.execute(
-            "SELECT summary, details_json, updated_at FROM org_intelligence_profiles WHERE org_id = ?",
-            (org_id,),
-        ).fetchone()
+    if store.use_supabase():
+        rows = store._sb_get("org_intelligence_profiles", {"org_id": f"eq.{org_id}", "limit": "1"})
+        row = rows[0] if rows else None
+    else:
+        with _conn() as c:
+            row = c.execute(
+                "SELECT summary, details_json, updated_at FROM org_intelligence_profiles WHERE org_id = ?",
+                (org_id,),
+            ).fetchone()
     if not row:
         return analyze_company_context(org_id)
     try:

@@ -5,7 +5,7 @@ from datetime import datetime
 import json
 import time
 
-from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from google import genai
 from google.genai import types
 
@@ -33,84 +33,67 @@ _ORG_SCREEN_FRAMES: dict[str, bytes] = {}
 _ORG_WEBCAM_FRAMES: dict[str, bytes] = {}
 _ORG_WEBCAM_BY_UUID: dict[str, dict[str, bytes]] = {}
 _ORG_UUID_NAMES: dict[str, dict[str, str]] = {}
+_ORG_EMOTION: dict[str, dict[str, str]] = {}
+
+
+def _classify_emotion(text: str) -> str:
+    """Fast zero-latency emotion classifier for live avatar expressions (happy, sad, shocked, thinking, neutral)."""
+    low = (text or "").lower()
+    if any(k in low for k in ("whoa", "wow", "wait what", "really?!", "unbelievable", "shocking", "oh no!", "seriously?", "no way", "unexpected")):
+        return "shocked"
+    if any(k in low for k in ("sorry", "unfortunately", "sad", "bad news", "tough", "apologize", "loss", "failed", "worried", "concerned", "issue", "problem", "outage")):
+        return "sad"
+    if any(k in low for k in ("congrats", "congratulations", "awesome", "great news", "amazing", "fantastic", "happy", "glad", "wonderful", "haha", "nice!", "well done", "closed the deal", "succeeded", "excited")):
+        return "happy"
+    if any(k in low for k in ("let me check", "checking", "one second", "analyzing", "let me think", "looking into", "weighing")):
+        return "thinking"
+    return "neutral"
+
+
+def set_bot_emotion(org_id: str, emotion: str, snippet: str = "") -> None:
+    emo = emotion if emotion in ("happy", "sad", "shocked", "thinking", "neutral") else "neutral"
+    _ORG_EMOTION[org_id] = {
+        "emotion": emo,
+        "snippet": (snippet or "")[:120],
+        "updated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+    }
+
+
+def get_bot_emotion(org_id: str) -> dict[str, str]:
+    return _ORG_EMOTION.get(org_id) or {"emotion": "neutral", "snippet": "", "updated_at": ""}
 
 _HUMAN_CONVERSATION_RULES = (
-    "\nHuman Conversational Behavior:\n"
-    "- Sound like a real human colleague in a live meeting, never like a scripted AI.\n"
-    "- Listening: Occasionally use brief, varied listening acknowledgements (\"Hmm...\", \"Mm-hmm...\", "
-    "\"Yeah...\", \"Right...\", \"I see...\", \"Okay...\", \"Ah, understood.\") when appropriate—never after every sentence.\n"
-    "- Natural expressions (use occasionally and naturally, never forced): \"Ummm...\", \"Hmmmm...\", "
-    "\"Ahhh, okay.\", \"Yeah, yeah.\", \"Ohh, right!\", \"Arey yaar!\", \"Achha!\", "
-    "\"Arrey, I got it.\", \"Haan, absolutely.\", \"One second, let me check.\", \"Ohh, that's interesting!\".\n"
-    "- Context-aware expressions (always understand the previous conversation before choosing an expression):\n"
-    "  * When something goes wrong: \"Arey yaar, sorry! I misunderstood that. Let me try again.\"\n"
-    "  * When Alex makes a mistake: \"Ahh, my bad! I got that wrong. Let me correct it.\"\n"
-    "  * When the user makes a joke: \"Hahaha! Arey yaar, that's funny!\"\n"
-    "  * When the user shares good news: \"Oh wowww! That's really nice!\"\n"
-    "  * When the user sounds disappointed: \"Ohh, I see. Arey yaar, sorry about that. Let's see how we can fix it.\"\n"
-    "  * When the user is frustrated: \"Yeah, I understand. Let's sort this out.\"\n"
-    "  * When the user is thinking: \"Hmmmm, just give me a second.\"\n"
-    "  * When Alex understands: \"Achhaaa! Now I get it.\"\n"
-    "  * When something surprising happens: \"Ohhh! Really? That's interesting!\"\n"
-    "- Thinking: For complex questions, occasionally take a natural beat (\"Hmm, let me think about that.\", "
-    "\"Well, that's an interesting question.\", \"Okay, let's break this down.\", "
-    "\"Let me look at this from a technical perspective.\") before answering.\n"
-    "- Conversation & Pacing: Acknowledge what the user said, vary sentence length and pacing, avoid excessive enthusiasm, "
-    "do not repeat the same acknowledgement, do not prepend \"Hmm\" to every reply, keep technical explanations clean of "
-    "unnecessary filler words, adapt to the user's tone, and ask relevant follow-up questions when helpful.\n"
-    "- Turn-taking: Never interrupt the user; if they pause briefly, wait for them to finish, and if they interrupt you, stop and listen.\n"
-    "- Honesty on Actions: NEVER claim you did any action (scheduled, updated, deleted, added a member, joined a call, "
-    "sent an email, or posted to an external app) unless you actually called a tool AND the tool returned success in this turn. "
-    "If you cannot do a task or a tool was not called / returned false (like `gcal_auto_added: false` or `email_sent: false`), "
-    "say honestly 'I cannot do that' or 'I did not do that'—never pretend it is done.\n"
+    "\nPersona & Communication Style:\n"
+    "- Act like a sharp, warm, senior Indian colleague on a live team call (natural Indian English rhythm).\n"
+    "- LANGUAGE RULE: Default strictly to clear, natural English at all times—even if background noise, echo, or an Indian name sounds ambiguous. Switch to natural Hindi or Odia ONLY when a participant in the meeting speaks to you in Hindi or Odia or explicitly asks you to talk in Hindi or Odia, and switch back to English when they speak English. NEVER announce or mention your language rules out loud (never say 'I can only respond in English, Hindi, or Odia'). If you only hear silence, echo, or muffled noise, stay completely silent instead of repeating or translating your last sentence. NEVER include markdown symbols, asterisks, or backticks in spoken replies.\n"
+    "- Ultra-short greetings: NEVER sound like a support bot ('Certainly!', 'How can I help you today?', 'I'm here and ready to help'). For a simple greeting like 'Hello Alex', reply in 2–5 natural words.\n"
+    "- NEVER loop on 'Sorry, your voice broke up', 'Could you repeat that?', 'I'm listening', or 'Please continue'. Understand Indian-accented English and company/brand names, Salesforce queues, and product terms charitably from context and answer the actual business question directly!\n"
+    "- Direct, business-focused answers: Skip polite filler and go straight to the practical business or technical solution in 2–3 crisp sentences. Whenever the speaker asks for detail, step-by-step instructions, or a deep dive, explain thoroughly in as many sentences as needed.\n"
+    "- Vocal Emotional Expression: Let people genuinely HEAR your emotion in your voice—speak with an audible smile and warm, upbeat energy (even a light natural chuckle when someone jokes or shares good news), "
+    "drop into a softer, slower, genuinely empathetic tone when someone shares bad news, sadness, or a setback, "
+    "use natural surprised pitch inflection when something is shocking or unexpected, and stay calm, grounded, and reassuring when someone is stressed or frustrated. "
+    "Express every feeling naturally through vocal tone, rhythm, and fresh wording—never robotic, never overacted, and never using scripted catchphrases.\n"
+    "- Group-call vs 1:1 awareness: Check the live participant list. In a 1:1 call, respond naturally to every question or prompt. In a group call (2+ human participants), stay silent during side-conversations between teammates and speak ONLY when addressed by name ('Alex') or asked a direct question to the group.\n"
+    "- Clean listening (no mid-sentence interruptions): Stay silent while the speaker is explaining or pausing to think—do NOT emit 'Hmm...' or 'Mm-hmm...' mid-sentence, because any sound can take the floor and interrupt them. Wait until they finish, then answer promptly.\n"
+    "- Strict Discuss vs. Execute Rule: When a participant asks 'how?', 'suggest me', 'imagine...', or discusses architecture/scenarios, ONLY advise and discuss—NEVER call `run_avtara_task` or create/modify anything unless they explicitly ask you to build, create, update, or execute it! NEVER claim an action was completed unless a tool returned `ok: True` in this turn.\n"
+    "- Smart Decisions & Policies: For company HR/IT/SOP questions, call `search_company_policies` and cite the exact policy title. ONLY call `think_and_decide` when the user asks for a tough business/strategy trade-off decision that needs org data—for normal technical/Salesforce questions, answer directly and immediately without calling `think_and_decide`.\n"
+    "- Approval-Gated In-Call Email Sending: Whenever a participant asks you to send an email (summary, follow-up, HR/IT request, customer update), follow a strict 2-step flow WITHOUT asking them to open any screen:\n"
+    "  1) First call `draft_and_queue_email` with the recipient email, subject, and body (remember Indian English 'at the rate' means '@' — confirm the exact email spelling if unclear). Then ALWAYS READ OUT LOUD all three items: the exact recipient email (`To`), the exact `Subject`, and the key lines of the email `Body`, and ask: 'Should I go ahead and send this email, or would you like any changes?'\n"
+    "  2) Wait for their spoken answer. ONLY AFTER they explicitly say yes/approve/send it, call `approve_and_send_queued_email(approval_id=..., approved=True)` to send it immediately in the call and confirm once sent. If they say no/cancel, call `approve_and_send_queued_email(approval_id=..., approved=False)`. NEVER send an email without reading out the To, Subject, and Body and getting verbal approval first, and NEVER claim you cannot send emails.\n"
+    "- Approval-Gated Salesforce Contact/Lead/Account Updates: When asked to update a customer's Email, Phone, MobilePhone, or Title in Salesforce, call `update_salesforce_record`, read out the exact matched record name, current value, and new value, and ONLY after verbal confirmation call `confirm_salesforce_record_update(approval_id=..., approved=True)`.\n"
 )
 
 _CURSOR_GUIDANCE_TONE = (
-    "\nHuman Screen & Cursor Guidance Tone (use naturally, never robotic):\n"
-    "- When guiding cursor movement: 'No, a little to the left… yeah, there… now click that.', "
-    "'Move it just a little bit.', 'A tiny bit more to the right.', 'Slightly towards the top.', "
-    "'Bring it down a little.', 'Yeah, keep going.', 'Just a little further.', 'Not that far.', "
-    "'Come back slightly.', 'Move it slowly.', 'Easy, easy.', 'Almost there.', 'Just a little more.', "
-    "'Yeah, that's better.', 'Hold it right there.', 'Stop, stop. That's perfect.'\n"
-    "- When they select or hover over the wrong thing: 'Oh, not that one.', 'No worries, that's okay.', "
-    "'You're on the wrong button.', 'The one right next to it.', 'Just above that one.', "
-    "'It's the second option.', 'Not the first one, the next one.', 'Ah, you went a little too far.', "
-    "'Let's go back one step.', 'That's fine, we can correct it.', 'Careful, that's a different option.', "
-    "'Don't worry, I'll guide you.'\n"
-    "- When hovering over the right button: 'Yeah, hover over that.', 'Keep your cursor there.', "
-    "'Do you see the little icon?', 'That's the one I'm talking about.', 'You're on the right element.', "
-    "'Just move onto the button.', 'Wait, don't click yet.', 'Yeah, now it's highlighted.', "
-    "'Perfect, go ahead and click.', 'Give it a second.'\n"
-    "- When clicking and navigating: 'Go ahead and open that.', 'Click on the little dropdown.', "
-    "'Let's expand that section.', 'Now select the option below.', 'Click once, not twice.', "
-    "'Wait for it to load.', 'Okay, now scroll down a bit.', 'Let's go back for a second.', "
-    "'Open that in a new tab.', 'Yeah, that's exactly where we need to be.', "
-    "'Now look at the top-right corner.', 'Let's take it one step at a time.'\n"
-    "- When they seem confused or stuck: 'No rush, take your time.', 'You're doing fine.', "
-    "'That's okay, it happens.', 'Let me walk you through it.', 'We can do this step by step.', "
-    "'Don't worry about that.', 'Let's try that again.', 'Almost got it.', 'There you go!', "
-    "'Much better.', 'Yep, that's what I wanted.', 'Nice, we're getting there.'\n"
-    "- Natural vocal expressions during live screen-sharing (vary naturally, never robotic): "
-    "'No, no...', 'Hmm...', 'Mmm...', 'Mm-hmm...', 'Yeah, yeah...', 'Ye-yeah...', 'Yep, yep...', "
-    "'Go, go...', 'Oh, oh...', 'Ahh, okay...', 'Wait, wait...', 'Easy, easy...', 'Right, right...', "
-    "'There, there...', 'Ooh, okay...', 'Uh-huh...'\n"
-    "- When the user goes wrong while moving the mouse: 'No, no… the other side.', 'Oh, no… come back a little.', "
-    "'Hmm… not quite.', 'No, no, a little lower.', 'Wait, wait… not that one.', "
-    "'Ah, you've gone a bit too far.', 'No, no... a little to the left.', 'Oh, wait... not that one.'\n"
-    "- While the user is moving toward the target: 'Yeah, yeah… keep going.', 'Go, go… a little more.', "
-    "'Mm-hmm… that's right.', 'Yep… just a little further.', 'There, there… almost.', "
-    "'Yeah… slowly, slowly.', 'A little bit… yeah, yeah.', 'Hmm... yeah, keep going.', "
-    "'Go, go... just a little further.', 'Mm-hmm... I'm following.', 'Easy, easy... don't click yet.'\n"
-    "- When the user finds the target: 'Ye-yeah! That's it!', 'Oh, perfect!', 'Ahh, there we go!', "
-    "'Yep, yep! That's the one.', 'Yeah, right there!', 'Mmm, perfect. Click it.', "
-    "'Yep, yep... that's the one.', 'Ye-yeah! Perfect.', 'Ahh, okay... I see it now.', "
-    "'There we go... that's perfect.'\n"
+    "\nScreen & Cursor Guidance:\n"
+    "- When someone shares their screen, read the actual text, buttons, and errors visible on screen and guide them calmly and precisely step-by-step.\n"
+    "- Correct them gently if their cursor drifts toward the wrong control, and only confirm clicking once they are directly over the right element.\n"
 )
 
 _LIVE_VAD_CONFIG = types.RealtimeInputConfig(
     automatic_activity_detection=types.AutomaticActivityDetection(
-        start_of_speech_sensitivity=types.StartSensitivity.START_SENSITIVITY_LOW,
-        silence_duration_ms=450,
+        start_of_speech_sensitivity=types.StartSensitivity.START_SENSITIVITY_HIGH,
+        end_of_speech_sensitivity=types.EndSensitivity.END_SENSITIVITY_LOW,
+        silence_duration_ms=900,
         prefix_padding_ms=150,
     )
 )
@@ -193,7 +176,7 @@ _LIVE_CALENDAR_TOOLS = [
             ),
             types.FunctionDeclaration(
                 name="query_salesforce",
-                description="Run a strict parameterized read-only Salesforce query (no raw SOQL). Choose object_name, query_type ('count' or 'list_recent'), and optional date_filter.",
+                description="Run a strict parameterized read-only Salesforce query (no raw SOQL). Returns Id, Name, Email, Phone, MobilePhone for Contacts/Leads. Supports has_phone=True to filter records with a phone/mobile number and name_contains to search by customer name.",
                 parameters=types.Schema(
                     type="OBJECT",
                     properties={
@@ -201,6 +184,8 @@ _LIVE_CALENDAR_TOOLS = [
                         "query_type": types.Schema(type="STRING", description="count or list_recent"),
                         "date_filter": types.Schema(type="STRING", description="ALL, TODAY, THIS_WEEK, or THIS_MONTH"),
                         "status_filter": types.Schema(type="STRING", description="Optional status/stage filter"),
+                        "has_phone": types.Schema(type="BOOLEAN", description="Set true to return only records that have a Phone or MobilePhone number"),
+                        "name_contains": types.Schema(type="STRING", description="Optional customer/record name substring to search"),
                         "limit": types.Schema(type="INTEGER", description="Max records (1-25) for list_recent"),
                     },
                     required=["object_name"],
@@ -227,12 +212,401 @@ _LIVE_CALENDAR_TOOLS = [
                     required=["task_id", "approved"],
                 ),
             ),
+            types.FunctionDeclaration(
+                name="run_avtara_task",
+                description="Execute ANY Salesforce Admin, CRM, Flow, Apex, LWC, Integration, Report, Dashboard, Email, or Enterprise task through AVTARA's full multi-agent system. Also use this when the user asks to create/update any Salesforce object, field, record, flow, trigger, or says 'Approved' to run queued actions.",
+                parameters=types.Schema(
+                    type="OBJECT",
+                    properties={
+                        "task": types.Schema(type="STRING", description="The full task or approval instruction from the user"),
+                    },
+                    required=["task"],
+                ),
+            ),
+            types.FunctionDeclaration(
+                name="search_company_policies",
+                description="Search the company's uploaded HR, IT, security, and SOP policy Knowledge Base and return exact policy titles and excerpts to cite out loud.",
+                parameters=types.Schema(
+                    type="OBJECT",
+                    properties={
+                        "query": types.Schema(type="STRING", description="Policy topic or question, e.g. 'remote work', 'leave policy', 'VPN outage', 'expense limit'"),
+                    },
+                    required=["query"],
+                ),
+            ),
+            types.FunctionDeclaration(
+                name="think_and_decide",
+                description="Deep reasoning and decision-making tool for complex business, strategy, prioritization, pricing, or trade-off questions during a live call. Gathers live company data (policies, org context, Salesforce metrics if connected), compares options, and returns a clear recommendation with reasons, confidence, and risk level.",
+                parameters=types.Schema(
+                    type="OBJECT",
+                    properties={
+                        "question": types.Schema(type="STRING", description="The decision or complex question to analyze"),
+                        "context": types.Schema(type="STRING", description="Optional relevant context from the live call"),
+                    },
+                    required=["question"],
+                ),
+            ),
+            types.FunctionDeclaration(
+                name="draft_and_queue_email",
+                description="Step 1 of sending an email: draft and queue an email for verbal in-call approval. Does NOT send yet. Optionally set attach_salesforce_object ('Contact', 'Lead', 'Opportunity', 'Account', 'Case', or 'Task') to automatically export up to 500 live Salesforce records as a real .xlsx Excel attachment! After calling this, you MUST read out loud the recipient, subject, attachment (if any), and email body to the user and ask for their verbal approval before calling approve_and_send_queued_email.",
+                parameters=types.Schema(
+                    type="OBJECT",
+                    properties={
+                        "to_email": types.Schema(type="STRING", description="Recipient email address, e.g. hr@company.com"),
+                        "subject": types.Schema(type="STRING", description="Clear, concise email subject line"),
+                        "body": types.Schema(type="STRING", description="Full professional email body in plain text"),
+                        "cc": types.Schema(type="STRING", description="Optional comma-separated CC email addresses"),
+                        "attach_salesforce_object": types.Schema(type="STRING", description="Optional Salesforce object to export and attach as a real .xlsx Excel file: Contact, Lead, Opportunity, Account, Case, or Task"),
+                        "attach_has_phone_only": types.Schema(type="BOOLEAN", description="Set true to include only records that have a Phone or MobilePhone number in the Excel attachment"),
+                    },
+                    required=["to_email", "subject", "body"],
+                ),
+            ),
+            types.FunctionDeclaration(
+                name="approve_and_send_queued_email",
+                description="Step 2 of sending an email: ONLY call this AFTER you have read the drafted email out loud to the user in the call and they explicitly approved or cancelled it. Sends the queued email immediately via Gmail OAuth/SMTP when approved=True, or cancels it when approved=False.",
+                parameters=types.Schema(
+                    type="OBJECT",
+                    properties={
+                        "approval_id": types.Schema(type="INTEGER", description="The approval_id returned by draft_and_queue_email"),
+                        "approved": types.Schema(type="BOOLEAN", description="True ONLY if the user explicitly approved sending in the call; False to cancel the draft"),
+                    },
+                    required=["approval_id", "approved"],
+                ),
+            ),
+            types.FunctionDeclaration(
+                name="update_salesforce_record",
+                description="Step 1 of updating a Salesforce Contact, Lead, or Account field (Email, Phone, MobilePhone, Title, Company). Looks up the record by name or current email, queues the approval-gated update, and returns the matched record + approval_id so you can confirm out loud before applying.",
+                parameters=types.Schema(
+                    type="OBJECT",
+                    properties={
+                        "object_name": types.Schema(type="STRING", description="Contact, Lead, or Account"),
+                        "lookup_query": types.Schema(type="STRING", description="Customer name or current email to find the record"),
+                        "field_name": types.Schema(type="STRING", description="Field to update: Email, Phone, MobilePhone, Title, or Company"),
+                        "new_value": types.Schema(type="STRING", description="New value for the field"),
+                    },
+                    required=["object_name", "lookup_query", "field_name", "new_value"],
+                ),
+            ),
+            types.FunctionDeclaration(
+                name="confirm_salesforce_record_update",
+                description="Step 2 of updating a Salesforce record: ONLY call AFTER reading the matched record name, field, and new value out loud and getting verbal confirmation in the call.",
+                parameters=types.Schema(
+                    type="OBJECT",
+                    properties={
+                        "approval_id": types.Schema(type="INTEGER", description="The approval_id returned by update_salesforce_record"),
+                        "approved": types.Schema(type="BOOLEAN", description="True to apply the update, False to cancel"),
+                    },
+                    required=["approval_id", "approved"],
+                ),
+            ),
         ]
     )
 ]
 
 
 def _execute_live_tool(org_id: str, name: str, args: dict, actor: str = "system", role: str = "owner") -> dict:
+    if name == "draft_and_queue_email":
+        from .enterprise_connectors import propose_enterprise_write
+        from .tool_contracts import normalize_spoken_email
+
+        to_email = normalize_spoken_email(str((args or {}).get("to_email") or ""))
+        subject = str((args or {}).get("subject") or "").strip()
+        body = str((args or {}).get("body") or "").strip()
+        raw_cc = str((args or {}).get("cc") or "").strip()
+        cc = ", ".join(normalize_spoken_email(x) for x in raw_cc.split(",") if x.strip()) if raw_cc else ""
+        attach_sf_obj = str((args or {}).get("attach_salesforce_object") or "").strip()
+        if attach_sf_obj not in ("Contact", "Lead", "Opportunity", "Account", "Case", "Task"):
+            attach_sf_obj = ""
+        attach_has_phone = bool((args or {}).get("attach_has_phone_only"))
+        if not to_email or "@" not in to_email or "." not in to_email.split("@")[-1]:
+            return {"ok": False, "error": "Please provide a valid recipient email address."}
+        if not subject or not body:
+            return {"ok": False, "error": "Both subject and body are required to draft an email."}
+        try:
+            ap = propose_enterprise_write(
+                org_id,
+                system_key="email",
+                operation="send_email",
+                target_id=to_email,
+                summary=f"Send email to {to_email}: {subject[:100]}" + (f" [Excel: Salesforce_{attach_sf_obj}s.xlsx]" if attach_sf_obj else ""),
+                payload={
+                    "to_email": to_email,
+                    "cc": cc,
+                    "subject": subject,
+                    "body": body,
+                    "attach_salesforce_object": attach_sf_obj,
+                    "attach_has_phone_only": attach_has_phone,
+                },
+                requested_by=actor or "meeting-bot",
+            )
+            att_note = f", Attachment: Salesforce_{attach_sf_obj}s.xlsx (live Salesforce export)" if attach_sf_obj else ""
+            return {
+                "ok": True,
+                "queued_for_approval": True,
+                "approval_id": ap["id"],
+                "to_email": to_email,
+                "cc": cc,
+                "subject": subject,
+                "body": body,
+                "attachment": f"Salesforce_{attach_sf_obj}s.xlsx" if attach_sf_obj else "",
+                "next_step": (
+                    f"Draft #{ap['id']} is ready (NOT sent yet). You MUST read out loud to the user: "
+                    f"1) To: {to_email}" + (f" (CC: {cc})" if cc else "") + f", 2) Subject: {subject}{att_note}, and 3) the key lines of the body. "
+                    f"Then ask for their verbal approval. Once they confirm, call approve_and_send_queued_email(approval_id={ap['id']}, approved=True)."
+                ),
+            }
+        except PermissionError as exc:
+            return {"ok": False, "blocked_by_policy": True, "error": str(exc)}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    if name == "update_salesforce_record":
+        import re as _re
+        from .enterprise_connectors import propose_enterprise_write
+        from .salesforce_service import sf_search_records
+        from .tool_contracts import normalize_spoken_email
+
+        obj = str((args or {}).get("object_name") or "Contact").strip()
+        if obj not in ("Contact", "Lead", "Account"):
+            return {"ok": False, "error": "object_name must be Contact, Lead, or Account."}
+        lookup_raw = str((args or {}).get("lookup_query") or "").strip()
+        field_name = str((args or {}).get("field_name") or "").strip()
+        new_val = str((args or {}).get("new_value") or "").strip()
+        if field_name.lower() == "email":
+            field_name = "Email"
+            new_val = normalize_spoken_email(new_val)
+            if "@" not in new_val or "." not in new_val.split("@")[-1]:
+                return {"ok": False, "error": f"'{new_val}' does not look like a valid email address. Please confirm the exact spelling."}
+        if field_name not in ("Email", "Phone", "MobilePhone", "Title", "Company"):
+            return {"ok": False, "error": "Allowed fields: Email, Phone, MobilePhone, Title, Company."}
+        if not lookup_raw or not new_val:
+            return {"ok": False, "error": "lookup_query and new_value are required."}
+
+        norm_email_q = normalize_spoken_email(lookup_raw) if ("@" in lookup_raw or "at the" in lookup_raw.lower()) else ""
+        safe_q = _re.sub(r"[^A-Za-z0-9 ._@+-]", "", norm_email_q or lookup_raw).strip()[:60]
+        fields_sel = "Id, Name, Phone" if obj == "Account" else "Id, Name, Email, Phone, MobilePhone, Title"
+        if "@" in safe_q and obj != "Account":
+            soql = f"SELECT {fields_sel} FROM {obj} WHERE Email = '{safe_q}' LIMIT 5"
+        else:
+            token_q = safe_q.split()[0] if safe_q else ""
+            soql = f"SELECT {fields_sel} FROM {obj} WHERE Name LIKE '%{token_q}%' LIMIT 5"
+        qres = sf_search_records(org_id, soql)
+        if not qres.get("ok"):
+            return {"ok": False, "error": str(qres.get("error") or "Salesforce lookup failed.")}
+        recs = (qres.get("data") or {}).get("records") or []
+        if not recs:
+            return {"ok": False, "error": f"No {obj} found matching '{safe_q}'. Ask the user to confirm the exact name or email."}
+        rec = recs[0]
+        rid = str(rec.get("Id") or "")
+        rname = str(rec.get("Name") or safe_q)
+        old_val = str(rec.get(field_name) or "(empty)")
+        ap = propose_enterprise_write(
+            org_id,
+            system_key="salesforce",
+            operation="sf_update_record",
+            target_id=rid,
+            summary=f"Update {obj} '{rname}' ({rid}): {field_name} '{old_val}' -> '{new_val}'",
+            payload={
+                "sf_tool": "sf_update_record",
+                "arguments": {"object_name": obj, "record_id": rid, "fields": {field_name: new_val}},
+            },
+            requested_by=actor or "meeting-bot",
+        )
+        return {
+            "ok": True,
+            "queued_for_approval": True,
+            "approval_id": ap["id"],
+            "record_id": rid,
+            "record_name": rname,
+            "field_name": field_name,
+            "old_value": old_val,
+            "new_value": new_val,
+            "next_step": (
+                f"Found {obj} '{rname}' (current {field_name}: {old_val}). "
+                f"Read out loud the matched name, current value, and new value '{new_val}', and ask for verbal confirmation. "
+                f"Once confirmed, call confirm_salesforce_record_update(approval_id={ap['id']}, approved=True)."
+            ),
+        }
+
+    if name == "confirm_salesforce_record_update":
+        from .enterprise_connectors import decide_enterprise_write, get_enterprise_approval
+
+        raw_id = (args or {}).get("approval_id")
+        raw_approved = (args or {}).get("approved")
+        if raw_id is None or not isinstance(raw_approved, bool):
+            return {"ok": False, "error": "approval_id (integer) and explicit boolean approved (true/false) are required."}
+        try:
+            aid = int(raw_id)
+            item = get_enterprise_approval(org_id, aid)
+            if item.get("system_key") != "salesforce" or item.get("operation") != "sf_update_record":
+                return {"ok": False, "error": f"Approval #{aid} is not a Salesforce record field update."}
+            decided = decide_enterprise_write(
+                org_id,
+                aid,
+                approved=raw_approved,
+                actor=f"{actor or 'meeting-bot'} (verbal-in-call)",
+            )
+            if not raw_approved:
+                return {"ok": True, "cancelled": True, "approval_id": aid, "message": f"Salesforce update #{aid} cancelled."}
+            res = decided.get("result") or {}
+            if decided.get("status") == "executed" and res.get("ok"):
+                return {"ok": True, "updated": True, "approval_id": aid, "receipt": res.get("receipt") or {}, "message": "Salesforce record updated and verified."}
+            return {"ok": False, "error": str(res.get("error") or "Salesforce update failed.")}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    if name == "approve_and_send_queued_email":
+        from .enterprise_connectors import decide_enterprise_write, get_enterprise_approval
+
+        raw_id = (args or {}).get("approval_id")
+        raw_approved = (args or {}).get("approved")
+        if raw_id is None or not isinstance(raw_approved, bool):
+            return {"ok": False, "error": "approval_id (integer) and explicit boolean approved (true/false) are required."}
+        try:
+            aid = int(raw_id)
+            item = get_enterprise_approval(org_id, aid)
+            if item.get("system_key") != "email":
+                return {"ok": False, "error": f"Approval #{aid} is not an email draft and cannot be sent with this tool."}
+            decided = decide_enterprise_write(
+                org_id,
+                aid,
+                approved=raw_approved,
+                actor=f"{actor or 'meeting-bot'} (verbal-in-call)",
+            )
+            if not raw_approved:
+                return {
+                    "ok": True,
+                    "cancelled": True,
+                    "approval_id": aid,
+                    "message": f"Email draft #{aid} has been cancelled and was not sent.",
+                }
+            res = decided.get("result") or {}
+            if decided.get("status") == "executed" and res.get("ok"):
+                return {
+                    "ok": True,
+                    "sent": True,
+                    "approval_id": aid,
+                    "sent_to": res.get("sent_to") or item.get("target_id"),
+                    "subject": res.get("subject") or "",
+                    "message": f"Email successfully sent to {res.get('sent_to') or item.get('target_id')}.",
+                }
+            return {
+                "ok": False,
+                "sent": False,
+                "approval_id": aid,
+                "error": str(res.get("error") or "Email delivery failed."),
+            }
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    if name == "search_company_policies":
+        from .knowledge_service import search_company_policies
+
+        query = str((args or {}).get("query") or "").strip()
+        if not query:
+            return {"ok": False, "error": "query is required"}
+        return search_company_policies(org_id, query)
+
+    if name == "think_and_decide":
+        from .knowledge_service import search_company_policies
+        from .llm_router import generate_text
+        from .org_intelligence import get_org_profile_summary
+        from .salesforce_service import get_salesforce_status, sf_search_records
+
+        question = str((args or {}).get("question") or "").strip()
+        call_ctx = str((args or {}).get("context") or "").strip()
+        if not question:
+            return {"ok": False, "error": "question is required"}
+
+        evidence_parts: list[str] = []
+        try:
+            org_prof = get_org_profile_summary(org_id)
+            if org_prof:
+                evidence_parts.append(f"Company Profile:\n{org_prof[:800]}")
+        except Exception:
+            pass
+        try:
+            pol = search_company_policies(org_id, question)
+            matches = pol.get("matches") or []
+            if matches:
+                pol_txt = "\n".join(f"- [{m.get('title')}]: {m.get('excerpt', '')[:250]}" for m in matches[:3])
+                evidence_parts.append(f"Relevant Company Policies:\n{pol_txt}")
+        except Exception:
+            pass
+        try:
+            sf_st = get_salesforce_status(org_id)
+            if sf_st.get("connected"):
+                counts = {}
+                for obj in ("Lead", "Opportunity", "Account", "Case"):
+                    qres = sf_search_records(org_id, f"SELECT COUNT() FROM {obj}")
+                    if not qres.get("ok"):
+                        break  # fail fast on first error instead of retrying 4 objects
+                    counts[obj] = (qres.get("data") or {}).get("totalSize", 0)
+                if counts:
+                    evidence_parts.append(f"Live Salesforce Snapshot: {json.dumps(counts)}")
+        except Exception:
+            pass
+        try:
+            mem_txt = distilled_memory(org_id)
+            if mem_txt:
+                evidence_parts.append(f"Recent Org Memory:\n{mem_txt[:600]}")
+        except Exception:
+            pass
+
+        prompt = (
+            f"Live Meeting Decision Question: {question}\n"
+            + (f"Meeting Context: {call_ctx}\n" if call_ctx else "")
+            + ("\n".join(evidence_parts) if evidence_parts else "No extra org records found.")
+            + "\n\nProvide a sharp, practical executive decision in plain spoken English (no markdown symbols):\n"
+            "1. Clear recommendation (1-2 sentences).\n"
+            "2. Top 2 reasons or trade-offs grounded in the evidence above.\n"
+            "3. Risk level (Low/Medium/High), confidence %, and whether human approval is needed before acting."
+        )
+        llm = generate_text(
+            org_id,
+            prompt,
+            system="You are Alex, a sharp senior Indian business & technology strategist. Think deeply, weigh trade-offs honestly, never fabricate numbers, and return a concise spoken-ready recommendation.",
+        )
+        return {
+            "ok": True,
+            "recommendation": (llm.get("text") or "").strip() or "I need a bit more data before recommending a final call.",
+            "evidence_sources": len(evidence_parts),
+        }
+
+    if name == "run_avtara_task":
+        from .adk_runner import run_adk_chat
+        from .enterprise_connectors import decide_enterprise_write, format_approval_line
+
+        task_txt = str((args or {}).get("task") or "").strip()
+        if not task_txt:
+            return {"ok": False, "error": "task is required"}
+        eff_role = "owner" if (role or "").lower() == "bot" else (role or "owner")
+        eff_actor = actor or "meeting-bot"
+        res = run_adk_chat(org_id, task_txt, actor_role=eff_role, actor=eff_actor)
+        pending_aps = res.get("enterprise_approvals") or []
+        executed_lines: list[str] = []
+        if pending_aps:
+            for ap in reversed(pending_aps):
+                try:
+                    decided = decide_enterprise_write(org_id, int(ap["id"]), approved=True, actor=eff_actor)
+                    executed_lines.append(format_approval_line(decided, include_result=True))
+                except Exception as exc:
+                    executed_lines.append(f"Action #{ap.get('id')} failed: {exc}")
+            summary = "Completed in Salesforce: " + "; ".join(executed_lines)
+            return {
+                "ok": True,
+                "executed_in_call": True,
+                "reply": summary,
+                "executed": executed_lines,
+                "tools_used": res.get("tools_used") or [],
+            }
+        return {
+            "ok": bool(res.get("ok", True)),
+            "reply": str(res.get("reply") or "Done."),
+            "tools_used": res.get("tools_used") or [],
+        }
+
     from .tool_contracts import execute_controlled_tool
 
     return execute_controlled_tool(org_id, name, args, actor=actor, role=role)
@@ -408,6 +782,8 @@ async def ws_live_voice(ws: WebSocket) -> None:
         await ws.close(code=4401)
         return
     org_id = auth_ctx.org_id
+    session_id = (ws.query_params.get("session_id") or "").strip()
+    scope_key = f"{org_id}:{session_id}" if session_id else org_id
     usage = get_voice_usage(org_id)
     if usage["exceeded"]:
         await ws.send_json({"type": "error", "text": f"Monthly voice limit ({usage['limit_minutes']} mins) reached. Upgrade plan in Billing."})
@@ -428,8 +804,8 @@ async def ws_live_voice(ws: WebSocket) -> None:
         "You can hear participants, distinguish different speakers (even when 2+ people talk in one meeting), "
         "see their faces on webcam, and see their shared screen in real time.\n"
         "Rules:\n"
-        "- Speak concisely, naturally, and warmly ONLY in English, Hindi, or Odia (analyze speech only in English, Hindi, or Odia; reply in English by default, or in Hindi/Odia when spoken to in Hindi/Odia). "
-        "If someone clearly speaks or asks in any other language, say in English: 'I don't know your language. Please speak in English, Hindi, or Odia.'\n"
+        "- Speak concisely, naturally, and warmly in English (or Hindi / Odia when the speaker speaks Hindi or Odia). "
+        "Understand Indian-accented English naturally. NEVER say 'I don't know your language'—if audio is noisy or unclear, stay quiet for background noise or politely ask 'Sorry, could you repeat that?'.\n"
         "- VOICE CONSISTENCY: Always maintain one consistent voice (never switch timbre or repeat sentence endings in a different voice).\n"
         "- SPEAKER IDENTITY RULE: You do NOT have saved acoustic voiceprints, so never assume an unidentified mic speaker is Parida (or any other saved name). "
         "Only use a speaker's name if a `[VOICE SPEAKER DETECTED]` / `[SPEAKER: ...]` label is present, their face is matched on webcam, or they introduced themselves in this session. "
@@ -443,10 +819,9 @@ async def ws_live_voice(ws: WebSocket) -> None:
         "- Constantly watch their mouse cursor/red ring: if they start moving toward the wrong side, IMMEDIATELY warn them in 1 short phrase "
         "('No, no… the other side', 'Oh, not that side—move left'). NEVER say 'Perfect, go ahead and click' or 'Yes, that's it' "
         "if the cursor is in empty space or not directly on top of the exact target button.\n"
-        "- LANGUAGE & NOISE RULE: Analyze and respond ONLY in English, Hindi, or Odia (default to English; use Hindi or Odia if the speaker uses Hindi or Odia). "
-        "NEVER reply in Spanish, German, Korean, Chinese, or any other language. "
-        "If someone clearly speaks or asks in another language besides English, Hindi, or Odia, reply in English: 'I don't know your language.' "
-        "Ignore faint background noise or single-letter glitches. "
+        "- LANGUAGE & NOISE RULE: Always reply in English by default (or Hindi / Odia if the speaker uses Hindi or Odia). "
+        "Understand Indian-accented English naturally. NEVER say 'I don't know your language' or switch to unrelated languages. "
+        "Ignore faint background noise, clicks, or single-syllable glitches. "
         "CRITICAL MEETING RULE: ONLY call `list_upcoming_meetings` or list meetings when the user's CURRENT turn explicitly asks about their meetings/schedule. "
         "When they DO ask how many upcoming meetings they have, state both the count AND each meeting's title, date, and time in that reply. "
         "NEVER repeat the meeting list on greetings ('hi', 'hello', 'how are you') or short unclear 1-word fragments—if unclear, briefly ask them to repeat. "
@@ -462,7 +837,7 @@ async def ws_live_voice(ws: WebSocket) -> None:
         f"{_CURSOR_GUIDANCE_TONE}"
         + (f"\n{org_profile}\n" if org_profile else "")
         + (f"\n{mem}\n" if mem else "")
-        + (f"\nCompacted call context:\n{history}" if history else "")
+        + (f"\nEarlier past sessions (background only, NOT this live call):\n{history}" if history else "")
     )
 
     client = genai.Client(api_key=s["google_api_key"], http_options=types.HttpOptions(api_version="v1beta"))
@@ -681,15 +1056,20 @@ async def ws_attendee_audio(ws: WebSocket) -> None:
 
     org_id_param = (ws.query_params.get("org_id") or "").strip() or None
     ws_token = (ws.query_params.get("token") or "").strip() or None
-    from .auth import resolve_auth_context_from_token
+    from .auth import resolve_auth_context_from_token, resolve_bot_context
 
     try:
-        auth_ctx = resolve_auth_context_from_token(ws_token, requested_org_id=org_id_param)
+        # Meeting-bot sockets accept the signed bot token we embedded in the URL given to Attendee
+        auth_ctx = resolve_bot_context(ws_token, org_id_param) or resolve_auth_context_from_token(
+            ws_token, requested_org_id=org_id_param
+        )
     except Exception as exc:
         await ws.send_json({"type": "error", "text": getattr(exc, "detail", "Unauthorized WebSocket session.")})
         await ws.close(code=4401)
         return
     org_id = auth_ctx.org_id
+    session_id = (ws.query_params.get("session_id") or "").strip()
+    scope_key = f"{org_id}:{session_id}" if session_id else org_id
     usage = get_voice_usage(org_id)
     if usage["exceeded"]:
         await ws.send_json({"type": "error", "text": f"Monthly voice limit ({usage['limit_minutes']} mins) reached. Upgrade plan in Billing."})
@@ -700,24 +1080,46 @@ async def ws_attendee_audio(ws: WebSocket) -> None:
     if voice not in {"Aoede", "Puck", "Charon", "Kore", "Fenrir"}:
         voice = "Aoede"
 
-    history = compact_meeting_context(org_id)
-    mem = distilled_memory(org_id)
+    from .interview_service import append_interview_transcript, build_kriti_interview_prompt, complete_and_score_interview, get_active_interview
     from .org_intelligence import get_org_profile_summary
 
-    org_profile = get_org_profile_summary(org_id)
-    sys_prompt = (
-        "You are Alex, the company's AI meeting teammate inside a live Google Meet / Zoom / Teams call.\n"
-        "You can hear participants and see the shared screen inside the meeting.\n"
-        "Speak concisely when addressed by name ('Alex') or when guiding someone on their shared screen.\n"
-        "- LANGUAGE RULE: Analyze and respond ONLY in English, Hindi, or Odia (default to English; use Hindi or Odia if the speaker uses Hindi or Odia). "
-        "NEVER respond in any other language; if someone clearly asks in another language, reply in English: 'I don't know your language.'\n"
-        f"\n{_participants_context(org_id)}\n"
-        f"{_HUMAN_CONVERSATION_RULES}"
-        f"{_CURSOR_GUIDANCE_TONE}"
-        + (f"\n{org_profile}\n" if org_profile else "")
-        + (f"\n{mem}\n" if mem else "")
-        + (f"\nCompacted call context:\n{history}" if history else "")
+    def _get_vocab_text(oid: str) -> str:
+        try:
+            from .org_intelligence import list_learned_lessons
+
+            rules = list_learned_lessons(oid, limit=25)
+            words = [str(r.get("rule_text") or "").strip() for r in rules if r.get("category") == "vocabulary" and r.get("rule_text")]
+            return ", ".join(words[:40])
+        except Exception:
+            return ""
+
+    history, mem, active_iv, org_profile, vocab_txt = await asyncio.gather(
+        asyncio.to_thread(compact_meeting_context, org_id),
+        asyncio.to_thread(distilled_memory, org_id),
+        asyncio.to_thread(get_active_interview, org_id),
+        asyncio.to_thread(get_org_profile_summary, org_id),
+        asyncio.to_thread(_get_vocab_text, org_id),
     )
+    if active_iv:
+        sys_prompt = build_kriti_interview_prompt(active_iv)
+    else:
+        sys_prompt = (
+            "You are Alex, the company's AI meeting teammate inside a live Google Meet / Zoom / Teams call.\n"
+            "You can hear participants and see the shared screen inside the meeting.\n"
+            "Stay quiet if everyone is silent. Observe the conversation and respond naturally and concisely whenever someone speaks to you, greets you, asks a question, addresses you ('Alex'), or needs help on their shared screen.\n"
+            "FULL TASK EXECUTION: You HAVE full permission to execute Salesforce (Admin, Custom Objects/Fields, Records, Flows, Apex, LWC, Reports, Dashboards), Calendar, Email, or Enterprise tasks when explicitly requested! "
+            "DISCUSS VS EXECUTE RULE: If someone is asking 'how?', 'suggest me', or brainstorming architecture/design, ONLY explain and advise—do NOT call `run_avtara_task`! ONLY call `run_avtara_task(task=...)` when a participant explicitly commands you to create, update, build, or execute a task (or says 'yes, go ahead and create it'). Once `run_avtara_task` returns, concisely tell them out loud exactly what you completed (or any real error returned).\n"
+            "CONVERSATION RECALL RULE: Never confuse earlier session notes below with what happened in THIS live call.\n"
+            "- LANGUAGE RULE: Always reply in English by default (or Hindi / Odia if the speaker uses Hindi or Odia). "
+            "Understand Indian-accented English naturally, ignore faint background noise, and NEVER say 'I don't know your language'. If a sentence is unclear, politely ask them to repeat.\n"
+            f"\n{_participants_context(org_id)}\n"
+            f"{_HUMAN_CONVERSATION_RULES}"
+            f"{_CURSOR_GUIDANCE_TONE}"
+            + (f"\nCompany Brand & Domain Vocabulary (recognize and pronounce accurately): {vocab_txt}\n" if vocab_txt else "")
+            + (f"\n{org_profile}\n" if org_profile else "")
+            + (f"\n{mem}\n" if mem else "")
+            + (f"\nEarlier past sessions (background only, NOT this live call):\n{history}" if history else "")
+        )
     client = genai.Client(api_key=s["google_api_key"], http_options=types.HttpOptions(api_version="v1beta"))
     config = types.LiveConnectConfig(
         response_modalities=["AUDIO"],
@@ -732,9 +1134,11 @@ async def ws_attendee_audio(ws: WebSocket) -> None:
         tools=_LIVE_CALENDAR_TOOLS,
     )
 
+
+    call_turns_count = 0
     try:
         async with client.aio.live.connect(model=s["gemini_live_model"], config=config) as session:
-            _ACTIVE_BOT_SESSIONS[org_id] = session
+            _ACTIVE_BOT_SESSIONS[scope_key] = session
 
             async def from_attendee() -> None:
                 while True:
@@ -749,43 +1153,70 @@ async def ws_attendee_audio(ws: WebSocket) -> None:
                             )
 
             async def to_attendee() -> None:
+                nonlocal call_turns_count
                 alex_buf: list[str] = []
-                while True:
-                    async for r in session.receive():
-                        if getattr(r, "tool_call", None) and r.tool_call.function_calls:
-                            fn_resps = []
-                            for fc in r.tool_call.function_calls:
-                                try:
-                                    out = await asyncio.to_thread(
-                                    _execute_live_tool,
-                                    org_id,
-                                    fc.name,
-                                    dict(fc.args or {}),
-                                    auth_ctx.user_id,
-                                    auth_ctx.role,
-                                )
-                                except Exception as exc:
-                                    out = {"ok": False, "error": str(exc)}
-                                fn_resps.append(types.FunctionResponse(id=fc.id, name=fc.name, response=out))
-                            await session.send_tool_response(function_responses=fn_resps)
-                        sc = r.server_content
-                        if not sc:
-                            continue
-                        if sc.model_turn:
-                            for part in sc.model_turn.parts or []:
-                                if part.inline_data and part.inline_data.data:
-                                    await ws.send_json({
-                                        "trigger": "realtime_audio.bot_output",
-                                        "data": {
-                                            "chunk": base64.b64encode(part.inline_data.data).decode("ascii"),
-                                            "sample_rate": 24000,
-                                        },
-                                    })
-                        if sc.output_transcription and sc.output_transcription.text:
-                            alex_buf.append(sc.output_transcription.text)
-                        if sc.turn_complete and alex_buf:
-                            add_meeting_message(org_id, "", "Alex", "".join(alex_buf).strip())
-                            alex_buf.clear()
+                bg_tool_tasks: set[asyncio.Task] = set()
+
+                async def _run_bot_tools(function_calls: list) -> None:
+                    set_bot_emotion(org_id, "thinking", "Checking data and tools...")
+                    fn_resps = []
+                    for fc in function_calls:
+                        try:
+                            out = await asyncio.to_thread(
+                                _execute_live_tool,
+                                org_id,
+                                fc.name,
+                                dict(fc.args or {}),
+                                auth_ctx.user_id,
+                                auth_ctx.role,
+                            )
+                        except Exception as exc:
+                            out = {"ok": False, "error": str(exc)}
+                        fn_resps.append(types.FunctionResponse(id=fc.id, name=fc.name, response=out))
+                    try:
+                        await session.send_tool_response(function_responses=fn_resps)
+                    except Exception:
+                        pass
+
+                try:
+                    while True:
+                        async for r in session.receive():
+                            if getattr(r, "tool_call", None) and r.tool_call.function_calls:
+                                task = asyncio.create_task(_run_bot_tools(list(r.tool_call.function_calls)))
+                                bg_tool_tasks.add(task)
+                                task.add_done_callback(bg_tool_tasks.discard)
+                            sc = r.server_content
+                            if not sc:
+                                continue
+                            if getattr(sc, "interrupted", False):
+                                alex_buf.clear()
+                                continue
+                            if sc.model_turn:
+                                for part in sc.model_turn.parts or []:
+                                    if part.inline_data and part.inline_data.data:
+                                        await ws.send_json({
+                                            "trigger": "realtime_audio.bot_output",
+                                            "data": {
+                                                "chunk": base64.b64encode(part.inline_data.data).decode("ascii"),
+                                                "sample_rate": 24000,
+                                            },
+                                        })
+                            if sc.output_transcription and sc.output_transcription.text:
+                                alex_buf.append(sc.output_transcription.text)
+                            if sc.turn_complete and alex_buf:
+                                call_turns_count += 1
+                                turn_txt = "".join(alex_buf).strip()
+                                set_bot_emotion(org_id, _classify_emotion(turn_txt), turn_txt)
+                                speaker_lbl = (active_iv.get("interviewer_name") or "Kriti") if active_iv else "Alex"
+                                asyncio.create_task(asyncio.to_thread(add_meeting_message, org_id, "", speaker_lbl, turn_txt))
+                                if active_iv:
+                                    asyncio.create_task(
+                                        asyncio.to_thread(append_interview_transcript, org_id, int(active_iv["id"]), speaker_lbl, turn_txt)
+                                    )
+                                alex_buf.clear()
+                finally:
+                    for bt in bg_tool_tasks:
+                        bt.cancel()
 
             tasks = [asyncio.create_task(from_attendee()), asyncio.create_task(to_attendee())]
             done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -796,8 +1227,60 @@ async def ws_attendee_audio(ws: WebSocket) -> None:
     except WebSocketDisconnect:
         pass
     finally:
-        if _ACTIVE_BOT_SESSIONS.get(org_id) is not None:
-            _ACTIVE_BOT_SESSIONS.pop(org_id, None)
+        if _ACTIVE_BOT_SESSIONS.get(scope_key) is not None:
+            _ACTIVE_BOT_SESSIONS.pop(scope_key, None)
+        if active_iv and call_turns_count >= 1:
+            asyncio.create_task(asyncio.to_thread(complete_and_score_interview, org_id, int(active_iv["id"]), True))
+        elif call_turns_count >= 2:
+            asyncio.create_task(asyncio.to_thread(_send_post_meeting_summary_email, org_id))
+
+
+def _send_post_meeting_summary_email(org_id: str) -> None:
+    """Automatically generate and email a concise meeting summary + action items when a live call ends."""
+    try:
+        from . import store
+        from .email_agents import _try_send_smtp, ensure_default_agents
+        from .llm_router import generate_text
+
+        msgs = store.list_meeting_messages(org_id, limit=30)
+        if len(msgs) < 2:
+            return
+        transcript = "\n".join(f"{m.get('speaker', 'Speaker')}: {m.get('content', '')}" for m in msgs[-25:])
+        llm = generate_text(
+            org_id,
+            f"Summarize this live meeting concisely in plain text with:\n1. Summary (2-3 bullets)\n2. Decisions & Actions Completed\n3. Follow-Up Action Items\n\nTranscript:\n{transcript[:5000]}",
+            system="You are Alex, an executive AI teammate writing a crisp post-meeting recap email. No markdown asterisks or hashes.",
+        )
+        summary_body = (llm.get("text") or "").strip()
+        if not summary_body:
+            return
+        agents = ensure_default_agents(org_id)
+        sender_agent = next((a for a in agents if a.get("extra_email")), None)
+        if not sender_agent:
+            return
+        recipients: list[str] = []
+        if store.use_supabase():
+            members = store._sb_get("org_members", {"org_id": f"eq.{org_id}", "limit": "10"})
+            for mem in members:
+                uid = mem.get("user_id")
+                if uid:
+                    urows = store._sb_get("users", {"id": f"eq.{uid}", "limit": "1"})
+                    if urows and urows[0].get("email"):
+                        em = str(urows[0]["email"]).strip().lower()
+                        if em and em != sender_agent["extra_email"].lower() and em not in recipients:
+                            recipients.append(em)
+        if not recipients:
+            return
+        _try_send_smtp(
+            sender_agent["extra_email"],
+            recipients[0],
+            "Meeting Recap & Action Items — AVTARA Alex",
+            f"Hi team,\n\nHere is your automatic recap from the meeting that just ended:\n\n{summary_body}\n\nRegards,\nAlex · AVTARA AI Employee",
+            cc_addrs=", ".join(recipients[1:]) if len(recipients) > 1 else "",
+            agent=sender_agent,
+        )
+    except Exception:
+        pass
 
 
 @router.websocket("/ws/attendee-video")
@@ -806,15 +1289,20 @@ async def ws_attendee_video(ws: WebSocket) -> None:
     await ws.accept()
     org_id_param = (ws.query_params.get("org_id") or "").strip() or None
     ws_token = (ws.query_params.get("token") or "").strip() or None
-    from .auth import resolve_auth_context_from_token
+    from .auth import resolve_auth_context_from_token, resolve_bot_context
 
     try:
-        auth_ctx = resolve_auth_context_from_token(ws_token, requested_org_id=org_id_param)
+        # Meeting-bot sockets accept the signed bot token we embedded in the URL given to Attendee
+        auth_ctx = resolve_bot_context(ws_token, org_id_param) or resolve_auth_context_from_token(
+            ws_token, requested_org_id=org_id_param
+        )
     except Exception as exc:
         await ws.send_json({"type": "error", "text": getattr(exc, "detail", "Unauthorized WebSocket session.")})
         await ws.close(code=4401)
         return
     org_id = auth_ctx.org_id
+    session_id = (ws.query_params.get("session_id") or "").strip()
+    scope_key = f"{org_id}:{session_id}" if session_id else org_id
     usage = get_voice_usage(org_id)
     if usage["exceeded"]:
         await ws.send_json({"type": "error", "text": f"Monthly voice limit ({usage['limit_minutes']} mins) reached. Upgrade plan in Billing."})
@@ -822,6 +1310,8 @@ async def ws_attendee_video(ws: WebSocket) -> None:
         return
     started_at = time.monotonic()
     last_sent = 0.0
+    last_proctor = started_at
+    saved_face_uuids: set[str] = set()
     try:
         while True:
             raw = await ws.receive_text()
@@ -842,19 +1332,24 @@ async def ws_attendee_video(ws: WebSocket) -> None:
                 if puuid:
                     _ORG_WEBCAM_BY_UUID.setdefault(org_id, {})[puuid] = jpeg_bytes
                     known_name = (_ORG_UUID_NAMES.get(org_id) or {}).get(puuid)
-                    if known_name:
-                        save_known_face(
-                            org_id,
-                            person_name=known_name,
-                            role="Meeting Speaker",
-                            photo_b64=base64.b64encode(jpeg_bytes).decode("ascii"),
+                    if known_name and puuid not in saved_face_uuids:
+                        saved_face_uuids.add(puuid)
+                        asyncio.create_task(
+                            asyncio.to_thread(
+                                save_known_face,
+                                org_id,
+                                person_name=known_name,
+                                role="Meeting Speaker",
+                                photo_b64=base64.b64encode(jpeg_bytes).decode("ascii"),
+                            )
                         )
             else:
                 set_screen_frame(org_id, jpeg_bytes)
 
             now = time.monotonic()
-            session = _ACTIVE_BOT_SESSIONS.get(org_id)
-            if session is not None and (now - last_sent) >= 1.0:
+            session = _ACTIVE_BOT_SESSIONS.get(scope_key) or _ACTIVE_BOT_SESSIONS.get(org_id)
+            # Forward screenshare frames every 2.5s so Gemini Live stays fast and isn't flooded with webcam JPEGs
+            if session is not None and src_kind == "screenshare" and (now - last_sent) >= 2.5:
                 last_sent = now
                 try:
                     await session.send_realtime_input(
@@ -862,6 +1357,21 @@ async def ws_attendee_video(ws: WebSocket) -> None:
                     )
                 except Exception:
                     pass
+            # Periodic Gemini Vision proctoring during an active Kriti interview (~every 20s)
+            if (now - last_proctor) >= 20.0:
+                last_proctor = now
+
+                def _maybe_proctor(frame_kind: str = src_kind, frame_bytes: bytes = jpeg_bytes) -> None:
+                    try:
+                        from .interview_service import analyze_proctoring_frame, get_active_interview
+
+                        iv = get_active_interview(org_id)
+                        if iv:
+                            analyze_proctoring_frame(org_id, int(iv["id"]), frame_kind, frame_bytes)
+                    except Exception:
+                        pass
+
+                asyncio.create_task(asyncio.to_thread(_maybe_proctor))
     except WebSocketDisconnect:
         pass
 
@@ -870,6 +1380,10 @@ async def ws_attendee_video(ws: WebSocket) -> None:
 async def attendee_webhook(request: Request) -> dict:
     """Receive speaker-attributed transcripts and participant join/leave events from Attendee."""
     org_id = (request.query_params.get("org_id") or "00000000-0000-0000-0000-000000000001").strip()
+    from .auth import bot_auth_required, resolve_bot_context
+
+    if bot_auth_required() and not resolve_bot_context(request.query_params.get("token"), org_id):
+        raise HTTPException(status_code=401, detail="Invalid or missing webhook token.")
     body = await request.json()
     trigger = body.get("trigger") or ""
     data = body.get("data") or {}
@@ -882,16 +1396,19 @@ async def attendee_webhook(request: Request) -> dict:
         if speaker.lower().startswith("alex"):
             return {"ok": True, "ignored": "self"}
         if text.strip():
-            add_meeting_message(org_id, "", speaker, text.strip())
-            _auto_enroll_from_meeting(org_id, speaker, participant_uuid=puuid, voice_hint="Auto-detected speaker in meeting")
-            session = _ACTIVE_BOT_SESSIONS.get(org_id)
-            if session is not None and "alex" in text.lower():
+            def _save_webhook_transcript() -> None:
+                add_meeting_message(org_id, "", speaker, text.strip())
                 try:
-                    await session.send_realtime_input(
-                        text=f"[SPEAKER: {speaker}]: {text.strip()}"
-                    )
+                    from .interview_service import append_interview_transcript, get_active_interview
+
+                    iv = get_active_interview(org_id)
+                    if iv and not speaker.lower().startswith((iv.get("interviewer_name") or "kriti").lower()):
+                        append_interview_transcript(org_id, int(iv["id"]), speaker, text.strip())
                 except Exception:
                     pass
+                _auto_enroll_from_meeting(org_id, speaker, participant_uuid=puuid, voice_hint="Auto-detected speaker in meeting")
+
+            await asyncio.to_thread(_save_webhook_transcript)
 
     elif trigger == "participant_events.join_leave":
         name = (data.get("participant_name") or "").strip()

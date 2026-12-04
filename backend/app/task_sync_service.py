@@ -19,6 +19,8 @@ def _now() -> str:
 
 
 def _conn() -> sqlite3.Connection:
+    if store.use_supabase():
+        raise RuntimeError("SQLite task_platform_sources accessed while Supabase is enabled")
     db_file = store._db_path()
     db_file.parent.mkdir(parents=True, exist_ok=True)
     c = sqlite3.connect(str(db_file), check_same_thread=False)
@@ -55,6 +57,11 @@ def normalize_sheet_csv_url(url: str) -> str:
 
 
 def list_task_sources(org_id: str) -> list[dict[str, Any]]:
+    if store.use_supabase():
+        return store._sb_get(
+            "task_platform_sources",
+            {"org_id": f"eq.{org_id}", "order": "id.desc", "select": "id,org_id,platform,name,url,last_synced_at,created_at"},
+        )
     with _conn() as c:
         rows = c.execute(
             "SELECT id, org_id, platform, name, url, last_synced_at, created_at FROM task_platform_sources WHERE org_id = ? ORDER BY id DESC",
@@ -68,16 +75,27 @@ def add_task_source(org_id: str, platform: str, name: str, url: str) -> dict[str
     clean_url = url.strip()
     if not clean_url.startswith(("http://", "https://")):
         raise ValueError("Platform URL must start with http:// or https://")
+    clean_plat = (platform or "google_sheets").strip()
+    clean_name = (name or "Google Sheet").strip()
+    if store.use_supabase():
+        rows = store._sb_post(
+            "task_platform_sources",
+            {"org_id": org_id, "platform": clean_plat, "name": clean_name, "url": clean_url},
+        )
+        return rows[0] if rows else {}
     with _conn() as c:
         cur = c.execute(
             "INSERT INTO task_platform_sources (org_id, platform, name, url, created_at) VALUES (?, ?, ?, ?, ?)",
-            (org_id, (platform or "google_sheets").strip(), (name or "Google Sheet").strip(), clean_url, _now()),
+            (org_id, clean_plat, clean_name, clean_url, _now()),
         )
         row = c.execute("SELECT * FROM task_platform_sources WHERE id = ?", (cur.lastrowid,)).fetchone()
     return dict(row)
 
 
 def delete_task_source(org_id: str, sid: int) -> bool:
+    if store.use_supabase():
+        rows = store._sb_delete("task_platform_sources", {"id": f"eq.{sid}", "org_id": f"eq.{org_id}"})
+        return len(rows) > 0
     with _conn() as c:
         cur = c.execute("DELETE FROM task_platform_sources WHERE id = ? AND org_id = ?", (sid, org_id))
         return cur.rowcount > 0
@@ -170,8 +188,11 @@ def sync_task_sources(org_id: str, source_id: int | None = None) -> dict[str, An
             created_ids.append(planned["task_id"])
             existing_titles.add(plan_title)
 
-        with _conn() as c:
-            c.execute("UPDATE task_platform_sources SET last_synced_at = ? WHERE id = ?", (_now(), src["id"]))
+        if store.use_supabase():
+            store._sb_patch("task_platform_sources", {"id": f"eq.{src['id']}"}, {"last_synced_at": _now()})
+        else:
+            with _conn() as c:
+                c.execute("UPDATE task_platform_sources SET last_synced_at = ? WHERE id = ?", (_now(), src["id"]))
 
     return {
         "ok": len(errors) == 0 or len(created_ids) > 0,

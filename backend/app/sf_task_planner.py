@@ -1,25 +1,40 @@
 """Shared Salesforce Task Planner (Analyze -> Ask Approval -> Execute -> Log in /tasks) for Connectors, Chat, and Live Voice."""
 from __future__ import annotations
 
+import hashlib
 import json
+import re
+import uuid
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from . import store
 from .llm_router import generate_text
 from .salesforce_service import get_salesforce_status, sf_list_apex_code, sf_list_flows
 
-_PENDING_SF_TASKS: dict[int, dict[str, Any]] = {}
-_LATEST_PENDING_BY_ORG: dict[str, int] = {}
+_SF_ID_RE = re.compile(r"\b(?:00|01|02|0D|0Q|30)[0-9A-Za-z]{13}(?:[0-9A-Za-z]{3})?\b")
+
+
+def compute_plan_hash(payload: dict[str, Any]) -> str:
+    """Compute canonical SHA-256 hash of the exact generated plan / tool payload."""
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def get_latest_pending_sf_task(org_id: str) -> int | None:
-    tid = _LATEST_PENDING_BY_ORG.get(org_id)
-    if tid and tid in _PENDING_SF_TASKS:
-        return tid
+    for row in store.list_tasks(org_id, limit=50):
+        if row.get("status") == "pending_approval":
+            return int(row["id"])
     return None
 
 
-def plan_salesforce_task(org_id: str, task_txt: str) -> dict[str, Any]:
+def plan_salesforce_task(
+    org_id: str,
+    task_txt: str,
+    *,
+    actor: str = "",
+    correlation_id: str = "",
+) -> dict[str, Any]:
     """Analyze a Salesforce task, explain Alex's approach & prerequisites, and save pending_approval in /tasks."""
     clean_task = (task_txt or "").strip()
     if not clean_task:
@@ -92,32 +107,83 @@ def plan_salesforce_task(org_id: str, task_txt: str) -> dict[str, Any]:
             "risk_note": "Requires an active Salesforce connection; checks existing items before creating duplicates.",
         }
 
+    approved_payload = {
+        "task": clean_task,
+        "recommended_method": plan.get("recommended_method", "Flow"),
+        "existing_match": plan.get("existing_match", "None"),
+        "target_agent": plan.get("target_agent", "sf_admin_agent"),
+        "approach": plan.get("approach", ""),
+        "understood": plan.get("understood", ""),
+        "what_needed": plan.get("what_needed", ""),
+        "what_to_develop": plan.get("what_to_develop", ""),
+        "steps": plan.get("steps", []),
+    }
+    plan_hash = compute_plan_hash(approved_payload)
+    now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    expires_at = (datetime.now(timezone.utc) + timedelta(hours=24)).isoformat(timespec="seconds")
+    plan_json = json.dumps(plan, sort_keys=True)
+    approved_payload_json = json.dumps(approved_payload, sort_keys=True)
+    corr_id = (correlation_id or "").strip() or f"corr_{uuid.uuid4().hex[:16]}"
+    clean_actor = (actor or "system").strip()
+
     saved = store.create_task(
         org_id,
         f"SF Plan: {clean_task[:60]}",
         status="pending_approval",
-        result=json.dumps(
-            {
-                "task": clean_task,
-                "approach": plan.get("approach", ""),
-                "understood": plan.get("understood", ""),
-                "what_needed": plan.get("what_needed", ""),
-                "what_to_develop": plan.get("what_to_develop", ""),
-                "steps": plan.get("steps", []),
-            }
-        ),
+        result=approved_payload_json,
+        original_request=clean_task,
+        plan_json=plan_json,
+        plan_hash=plan_hash,
+        expires_at=expires_at,
+        execution_status="pending_approval",
+        approved_payload_json=approved_payload_json,
+        correlation_id=corr_id,
+        actor=clean_actor,
+        updated_at=now_iso,
     )
-    _PENDING_SF_TASKS[saved["id"]] = {"org_id": org_id, "task": clean_task, "plan": plan}
-    _LATEST_PENDING_BY_ORG[org_id] = saved["id"]
     from .guardrails import evaluate_guardrail
+    from .approval_webhook_service import dispatch_approval_webhooks
 
     gr = evaluate_guardrail(org_id, "sf_plan", clean_task)
+    proof_of_work = {
+        "guardrail_status": gr.get("status", "passed"),
+        "sf_connected": bool(sf_st.get("connected")),
+        "existing_match": plan.get("existing_match") or "None",
+        "recommended_method": plan.get("recommended_method") or "Flow",
+        "plan_hash_short": plan_hash[:12],
+        "expires_at": expires_at,
+        "dry_run_checks": [
+            f"Guardrail policy: {gr.get('status', 'passed')}",
+            "Salesforce connection: " + ("connected" if sf_st.get("connected") else "not connected (dry-run)"),
+            f"Existing Flow/Trigger check: {plan.get('existing_match') or 'None'}",
+            f"Plan hash locked: {plan_hash[:12]}",
+        ],
+    }
+    try:
+        webhooks_sent = dispatch_approval_webhooks(
+            org_id,
+            int(saved["id"]),
+            clean_task,
+            plan,
+            proof_of_work,
+            plan_hash,
+        )
+    except Exception:
+        webhooks_sent = 0
     return {
         "ok": True,
         "task_id": saved["id"],
         "sf_connected": bool(sf_st.get("connected")),
         "plan": plan,
+        "plan_hash": plan_hash,
+        "expires_at": expires_at,
+        "execution_status": "pending_approval",
+        "correlation_id": corr_id,
+        "actor": clean_actor,
+        "approved_payload": approved_payload,
         "guardrail": gr,
+        "proof_of_work": proof_of_work,
+        "approval_webhooks_sent": webhooks_sent,
     }
 
 
@@ -126,33 +192,61 @@ def execute_salesforce_task(
     task_id: int,
     approved: bool = True,
     method_override: str = "",
+    approver: str = "",
+    expected_plan_hash: str = "",
 ) -> dict[str, Any]:
     """Execute or cancel a previously analyzed Salesforce task after explicit user approval."""
-    if not task_id or task_id <= 0:
-        task_id = get_latest_pending_sf_task(org_id) or 0
-    entry = _PENDING_SF_TASKS.get(task_id) if task_id > 0 else None
-    if not entry:
-        # Fallback to SQLite task record so approvals & retries still work after a server restart or failure
-        allowed_statuses = {"pending_approval", "failed", "in_progress"} if task_id > 0 else {"pending_approval"}
-        for row in store.list_tasks(org_id, limit=100):
-            if row.get("status") in allowed_statuses and (task_id <= 0 or row.get("id") == task_id):
-                task_id = int(row["id"])
-                try:
-                    saved_plan = json.loads(row.get("result") or "{}")
-                except Exception:
-                    saved_plan = {}
-                entry = {
-                    "org_id": org_id,
-                    "task": saved_plan.get("task") or row.get("title", ""),
-                    "plan": saved_plan,
-                }
+    row: dict[str, Any] | None = None
+    if task_id and task_id > 0:
+        row = store.get_task(org_id, task_id)
+    else:
+        for candidate in store.list_tasks(org_id, limit=100):
+            if candidate.get("status") == "pending_approval":
+                row = candidate
+                task_id = int(candidate["id"])
                 break
-    if not entry or entry.get("org_id") != org_id:
+
+    if not row or row.get("org_id") != org_id:
+        raise KeyError("Pending Salesforce task not found for this org")
+    if row.get("status") not in ("pending_approval", "failed", "in_progress"):
         raise KeyError("Pending Salesforce task not found for this org")
 
-    _PENDING_SF_TASKS.pop(task_id, None)
-    if _LATEST_PENDING_BY_ORG.get(org_id) == task_id:
-        _LATEST_PENDING_BY_ORG.pop(org_id, None)
+    expires_at = str(row.get("expires_at") or "").strip()
+    if expires_at:
+        try:
+            exp_dt = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
+            if exp_dt.tzinfo is None:
+                exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+            if datetime.now(timezone.utc) > exp_dt:
+                store.update_task(org_id, task_id, status="expired", execution_status="expired")
+                raise PermissionError("Approval plan has expired; generate a new plan.")
+        except ValueError:
+            pass
+
+    stored_hash = str(row.get("plan_hash") or "").strip()
+    raw_approved_payload = str(row.get("approved_payload_json") or row.get("result") or "{}")
+    try:
+        saved_plan = json.loads(raw_approved_payload)
+    except Exception:
+        saved_plan = {}
+    if not isinstance(saved_plan, dict):
+        saved_plan = {}
+
+    if stored_hash:
+        actual_hash = compute_plan_hash(saved_plan)
+        if actual_hash != stored_hash:
+            raise ValueError("Plan hash mismatch: approved payload was altered.")
+        if expected_plan_hash and expected_plan_hash.strip() != stored_hash:
+            raise ValueError("Plan hash mismatch: caller hash does not match approved plan.")
+
+    entry = {
+        "org_id": org_id,
+        "task": saved_plan.get("task") or row.get("title", ""),
+        "plan": saved_plan,
+    }
+    now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    clean_approver = (approver or "system").strip()
+    corr_id = str(row.get("correlation_id") or "").strip() or f"corr_{uuid.uuid4().hex[:16]}"
 
     plan = entry["plan"]
     if not approved:
@@ -167,13 +261,42 @@ def execute_salesforce_task(
         except Exception:
             pass
         cancel_payload = json.dumps({"task": entry["task"], "approach": plan.get("approach", ""), "created": "Cancelled by user."})
-        if not store.update_task(org_id, task_id, title=f"SF Cancelled: {entry['task'][:60]}", status="cancelled", result=cancel_payload):
-            store.create_task(org_id, f"SF Cancelled: {entry['task'][:60]}", status="cancelled", result=cancel_payload)
-        return {"ok": True, "status": "cancelled", "tools_used": [], "reply": "Task cancelled. No changes were made to Salesforce."}
+        store.update_task(
+            org_id,
+            task_id,
+            title=f"SF Cancelled: {entry['task'][:60]}",
+            status="cancelled",
+            result=cancel_payload,
+            approved_by=clean_approver,
+            approved_at=now_iso,
+            execution_status="rejected",
+            rollback_info="Cancelled before execution; no Salesforce changes applied.",
+            correlation_id=corr_id,
+            updated_at=now_iso,
+        )
+        return {
+            "ok": True,
+            "status": "cancelled",
+            "execution_status": "rejected",
+            "plan_hash": stored_hash,
+            "approved_by": clean_approver,
+            "approved_at": now_iso,
+            "expires_at": expires_at,
+            "correlation_id": corr_id,
+            "tools_used": [],
+            "reply": "Task cancelled. No changes were made to Salesforce.",
+        }
 
     from .adk_runner import run_adk_chat
 
-    store.update_task(org_id, task_id, status="in_progress")
+    store.update_task(
+        org_id,
+        task_id,
+        status="in_progress",
+        approved_by=clean_approver,
+        approved_at=now_iso,
+        execution_status="executing",
+    )
     chosen_method = method_override.strip() or plan.get("recommended_method") or "Flow"
     target_agent = "sf_developer_agent" if chosen_method.lower() == "apex" else (plan.get("target_agent") or "sf_admin_agent")
     exec_prompt = (
@@ -205,6 +328,15 @@ def execute_salesforce_task(
     except Exception:
         pass
     final_status = "completed" if (res.get("ok") and not res.get("degraded")) else "failed"
+    reply_text = str(res.get("reply") or "")
+    sf_ids = sorted(set(_SF_ID_RE.findall(reply_text)))
+    sf_ids_json = json.dumps(sf_ids)
+    tool_resp_json = json.dumps(
+        {"ok": res.get("ok"), "degraded": res.get("degraded"), "tools_used": res.get("tools_used", []), "reply": reply_text[:2000]}
+    )
+    err_info = "" if final_status == "completed" else reply_text[:500]
+    rb_info = "" if final_status == "completed" else "Execution failed or degraded; review sf_ids before retrying."
+    done_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
     exec_payload = json.dumps(
         {
             "task": entry["task"],
@@ -214,14 +346,56 @@ def execute_salesforce_task(
             "what_to_develop": plan.get("what_to_develop", ""),
             "steps": plan.get("steps", []),
             "tools_used": res.get("tools_used", []),
-            "created": res.get("reply", ""),
+            "sf_ids": sf_ids,
+            "created": reply_text,
         }
     )
-    if not store.update_task(org_id, task_id, title=f"SF Executed: {entry['task'][:60]}", status=final_status, result=exec_payload):
-        store.create_task(org_id, f"SF Executed: {entry['task'][:60]}", status=final_status, result=exec_payload)
+    if not store.update_task(
+        org_id,
+        task_id,
+        title=f"SF Executed: {entry['task'][:60]}",
+        status=final_status,
+        result=exec_payload,
+        execution_status=final_status,
+        sf_ids_json=sf_ids_json,
+        error_info=err_info,
+        rollback_info=rb_info,
+        correlation_id=corr_id,
+        updated_at=done_iso,
+        tool_responses_json=tool_resp_json,
+    ):
+        store.create_task(
+            org_id,
+            f"SF Executed: {entry['task'][:60]}",
+            status=final_status,
+            result=exec_payload,
+            original_request=entry["task"],
+            plan_hash=stored_hash,
+            approved_by=clean_approver,
+            approved_at=now_iso,
+            expires_at=expires_at,
+            execution_status=final_status,
+            approved_payload_json=raw_approved_payload,
+            sf_ids_json=sf_ids_json,
+            error_info=err_info,
+            rollback_info=rb_info,
+            correlation_id=corr_id,
+            actor=str(row.get("actor") or clean_approver),
+            updated_at=done_iso,
+            tool_responses_json=tool_resp_json,
+        )
     return {
         "ok": bool(res.get("ok", True)) and not res.get("degraded"),
         "status": final_status,
+        "execution_status": final_status,
+        "plan_hash": stored_hash,
+        "approved_by": clean_approver,
+        "approved_at": now_iso,
+        "expires_at": expires_at,
+        "correlation_id": corr_id,
+        "sf_ids": sf_ids,
+        "error_info": err_info,
+        "rollback_info": rb_info,
         "tools_used": res.get("tools_used", []),
-        "reply": res.get("reply", ""),
+        "reply": reply_text,
     }
