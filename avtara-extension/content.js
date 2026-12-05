@@ -72,90 +72,206 @@
     spawnRipple(clampedX, clampedY);
   }
 
-  // Deep Shadow DOM walker for Salesforce Lightning Web Components
+  // Deep Shadow DOM walker for Salesforce Lightning Web Components (skips hidden background views!)
+  function isSubtreeHidden(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.hidden) return true;
+    if (el.getAttribute("aria-hidden") === "true") return true;
+    const cls = el.className;
+    if (typeof cls === "string" && (cls.includes("slds-hide") || cls.includes("windowViewMode-hidden"))) {
+      return true;
+    }
+    const cs = window.getComputedStyle(el);
+    if (cs.display === "none") return true;
+    return false;
+  }
+
+  function isElementVisible(el) {
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 6 || rect.height < 6) return false;
+    if (rect.bottom <= 0 || rect.top >= window.innerHeight) return false;
+    if (rect.right <= 0 || rect.left >= window.innerWidth) return false;
+    const cs = window.getComputedStyle(el);
+    if (cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity) === 0) return false;
+    return true;
+  }
+
   function collectDeepInteractive(node, out) {
-    if (!node || out.length >= 250) return;
+    if (!node || out.length >= 1500) return;
     const selector =
-      'button, a, input, textarea, select, [role="button"], [role="link"], [role="menuitem"], [role="tab"], [role="option"], lightning-button, lightning-input';
-    if (node.querySelectorAll) {
-      for (const el of node.querySelectorAll(selector)) {
-        if (el === fab || cursor.contains(el) || banner.contains(el)) continue;
-        out.push(el);
-        if (out.length >= 250) return;
+      'button, a, input, textarea, select, [role="button"], [role="link"], [role="menuitem"], [role="tab"], [role="option"], .slds-path__link, .slds-tabs_default__link, .slds-tabs_scoped__link, lightning-button, lightning-input';
+
+    const children = node.children || node.childNodes || [];
+    for (const child of children) {
+      if (!child || child.nodeType !== 1) continue;
+      if (child === fab || child === cursor || child === banner) continue;
+      if (isSubtreeHidden(child)) continue;
+
+      if (child.matches && child.matches(selector)) {
+        out.push(child);
+        if (out.length >= 1500) return;
       }
-      for (const el of node.querySelectorAll("*")) {
-        if (el.shadowRoot) {
-          collectDeepInteractive(el.shadowRoot, out);
-          if (out.length >= 250) return;
-        }
+      if (child.shadowRoot) {
+        collectDeepInteractive(child.shadowRoot, out);
+        if (out.length >= 1500) return;
       }
+      collectDeepInteractive(child, out);
+      if (out.length >= 1500) return;
     }
   }
 
   function getElementLabel(el) {
-    return (
-      el.innerText ||
-      el.getAttribute("aria-label") ||
-      el.getAttribute("title") ||
-      el.getAttribute("placeholder") ||
+    const raw =
       el.getAttribute("data-label") ||
+      el.getAttribute("title") ||
+      el.getAttribute("aria-label") ||
+      el.innerText ||
+      el.getAttribute("placeholder") ||
       el.textContent ||
       el.getAttribute("name") ||
-      ""
-    )
-      .replace(/\s+/g, " ")
+      "";
+    return raw.replace(/\s+/g, " ").trim();
+  }
+
+  function normTokens(s) {
+    return (s || "")
+      .toLowerCase()
+      .replace(/\b(tab|button|stage|link|field|option)\b/g, " ")
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((w) => (w.length > 4 && w.endsWith("s") ? w.slice(0, -1) : w));
+  }
+
+  function scoreMatch(labelRaw, needleRaw) {
+    const lbl = (labelRaw || "").toLowerCase().trim();
+    const ndl = (needleRaw || "")
+      .toLowerCase()
+      .replace(/\b(tab|button|stage|link)\b$/g, "")
       .trim();
+    if (!lbl || !ndl) return 0;
+    if (lbl === ndl) return 120;
+    if (lbl === needleRaw.toLowerCase().trim()) return 120;
+
+    const lToks = normTokens(lbl);
+    const nToks = normTokens(ndl);
+    if (lToks.length && nToks.length && lToks.join(" ") === nToks.join(" ")) {
+      return 112; // e.g. "need analysis" == "needs analysis"!
+    }
+    if (lbl.startsWith(ndl)) return 90;
+    if (lbl.includes(ndl)) return 78;
+
+    if (nToks.length > 0) {
+      let hits = 0;
+      for (const nt of nToks) {
+        if (lToks.some((lt) => lt === nt || lt.startsWith(nt) || nt.startsWith(lt))) hits++;
+      }
+      const ratio = hits / nToks.length;
+      if (ratio >= 1 && lToks.length <= nToks.length + 2) return 95;
+      if (ratio >= 0.75) return 68;
+    }
+    return 0;
+  }
+
+  function listVisibleControlLabels(limit = 40) {
+    const nodes = [];
+    collectDeepInteractive(document.body || document.documentElement, nodes);
+    const seen = new Set();
+    const out = [];
+    for (const el of nodes) {
+      if (!isElementVisible(el)) continue;
+      const lbl = getElementLabel(el).slice(0, 50);
+      if (!lbl || seen.has(lbl)) continue;
+      seen.add(lbl);
+      out.push(lbl);
+      if (out.length >= limit) break;
+    }
+    return out;
   }
 
   function findBestElement(avtaraId, targetLabel, wantInput = false) {
     const nodes = [];
-    collectDeepInteractive(document, nodes);
-    const needle = (targetLabel || "").trim().toLowerCase();
+    collectDeepInteractive(document.body || document.documentElement, nodes);
     let best = null;
     let bestScore = -1;
+    let bestArea = Infinity;
 
     let idx = 0;
     for (const el of nodes) {
-      const rect = el.getBoundingClientRect();
-      if (rect.width < 6 || rect.height < 6) continue;
-      if (rect.bottom < 0 || rect.top > window.innerHeight) continue;
+      if (!isElementVisible(el)) continue;
       const aid = `av-${idx++}`;
       const tag = el.tagName.toLowerCase();
-      const isInput = tag === "input" || tag === "textarea" || tag === "lightning-input";
+      const isInput = tag === "input" || tag === "textarea" || tag === "lightning-input" || tag === "select";
       if (wantInput && !isInput) continue;
 
       if (avtaraId && aid === avtaraId) {
         return el;
       }
 
-      if (!needle) continue;
-      const lbl = getElementLabel(el).toLowerCase();
+      const lbl = getElementLabel(el);
       if (!lbl && !isInput) continue;
 
-      let score = 0;
-      if (lbl === needle) score = 100;
-      else if (lbl.startsWith(needle)) score = 80;
-      else if (lbl.includes(needle)) score = 60;
-      else if (needle.includes(lbl) && lbl.length >= 3) score = 40;
+      let score = scoreMatch(lbl, targetLabel);
+      if (score <= 0) continue;
 
-      if (score > bestScore) {
+      // Boost real interactive tabs, path stages, and buttons over generic wrappers
+      const role = (el.getAttribute("role") || "").toLowerCase();
+      if (role === "tab" || role === "option" || el.classList?.contains("slds-path__link")) score += 8;
+      if (tag === "a" || tag === "button") score += 4;
+
+      const rect = el.getBoundingClientRect();
+      const area = rect.width * rect.height;
+      if (score > bestScore || (score === bestScore && area < bestArea)) {
         bestScore = score;
+        bestArea = area;
         best = el;
       }
     }
-    return bestScore >= 40 ? best : null;
+    return bestScore >= 60 ? best : null;
+  }
+
+  function deepElementFromPoint(x, y) {
+    let el = document.elementFromPoint(x, y);
+    let guard = 0;
+    while (el && el.shadowRoot && typeof el.shadowRoot.elementFromPoint === "function" && guard++ < 15) {
+      const inner = el.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === el) break;
+      el = inner;
+    }
+    return el;
   }
 
   function dispatchRealisticClick(el) {
     const rect = el.getBoundingClientRect();
-    const cx = rect.left + rect.width / 2;
-    const cy = rect.top + rect.height / 2;
-    const opts = { bubbles: true, cancelable: true, composed: true, clientX: cx, clientY: cy, view: window };
-    el.dispatchEvent(new PointerEvent("pointerdown", opts));
-    el.dispatchEvent(new MouseEvent("mousedown", opts));
-    el.dispatchEvent(new PointerEvent("pointerup", opts));
-    el.dispatchEvent(new MouseEvent("mouseup", opts));
-    el.dispatchEvent(new MouseEvent("click", opts));
+    const cx = Math.round(rect.left + rect.width / 2);
+    const cy = Math.round(rect.top + rect.height / 2);
+    const hit = deepElementFromPoint(cx, cy) || el;
+    const opts = {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      clientX: cx,
+      clientY: cy,
+      screenX: cx,
+      screenY: cy,
+      button: 0,
+      buttons: 1,
+      view: window,
+    };
+
+    for (const target of hit !== el ? [hit, el] : [el]) {
+      try {
+        target.dispatchEvent(new PointerEvent("pointerover", opts));
+        target.dispatchEvent(new MouseEvent("mouseover", opts));
+        target.dispatchEvent(new PointerEvent("pointerdown", opts));
+        target.dispatchEvent(new MouseEvent("mousedown", opts));
+        if (typeof target.focus === "function") target.focus({ preventScroll: true });
+        target.dispatchEvent(new PointerEvent("pointerup", opts));
+        target.dispatchEvent(new MouseEvent("mouseup", opts));
+        target.dispatchEvent(new MouseEvent("click", opts));
+      } catch (_) {}
+    }
     if (typeof el.click === "function") {
       try {
         el.click();
@@ -227,17 +343,26 @@
     if (tool === "copilot_click_element") {
       const el = findBestElement(args.avtara_id, args.label, false);
       if (!el) {
-        return { ok: false, error: `Could not find visible button/link matching '${args.label || args.avtara_id}'.` };
+        return {
+          ok: false,
+          error: `Could not find visible button/tab matching '${args.label || args.avtara_id}'.`,
+          available_controls: listVisibleControlLabels(40),
+        };
       }
       el.scrollIntoView({ behavior: "smooth", block: "center" });
-      await new Promise((r) => setTimeout(r, 220));
+      await new Promise((r) => setTimeout(r, 240));
       const rect = el.getBoundingClientRect();
       clearHighlight();
       highlightedEl = el;
       el.classList.add("avtara-highlight-ring");
       await glideCursorTo(rect.left + rect.width / 2, rect.top + rect.height / 2);
       dispatchRealisticClick(el);
-      return { ok: true, clicked: getElementLabel(el) || args.label };
+      await new Promise((r) => setTimeout(r, 380));
+      return {
+        ok: true,
+        clicked: getElementLabel(el) || args.label,
+        available_controls: listVisibleControlLabels(35),
+      };
     }
 
     if (tool === "copilot_type_text") {

@@ -1559,9 +1559,10 @@ async def ws_copilot_live(ws: WebSocket) -> None:
         "  1) Briefly say what you're doing in 1 short sentence (e.g. 'Sure, taking you to Opportunities now.') AND call the matching browser tool!\n"
         "  2) For Salesforce navigation (Opportunities, Accounts, Contacts, Leads, Cases, Reports, Dashboards, Flows, Object Manager, Setup), "
         "ALWAYS call `copilot_open_salesforce_page(target=...)` first—it works directly even from Setup without getting stuck in menus!\n"
-        "  3) For clicking buttons/tabs/links ('New', 'Edit', record links, etc.), call `copilot_click_element` using `avtara_id` and `label` from the latest `[ACTIVE TAB ELEMENTS]` update.\n"
-        "  4) For typing into inputs, call `copilot_type_text`.\n"
-        "  5) NEVER loop or repeat the exact same click/type action more than once if it already ran—wait for the tool result and fresh screen update, then tell the user what's ready!\n"
+        "  3) For clicking buttons/tabs/links ('New', 'Edit', 'Details', 'Related', Path stages like 'Needs Analysis', record links, etc.), call `copilot_click_element` with the clean visible `label` (e.g. `label='Details'` or `label='Needs Analysis'`—do NOT append extra words like 'tab' or 'button').\n"
+        "  4) SALESFORCE STAGE PATH RULE: In Salesforce Lightning, changing an Opportunity or Lead stage on the Path bar is a 2-step UI flow: Step 1: call `copilot_click_element(label='Needs Analysis')` (or whichever stage they asked for) to select that chevron on the Path; Step 2: immediately call `copilot_click_element(label='Mark as Current Stage')` (the user will get an Approve prompt before it commits)!\n"
+        "  5) For typing into inputs, call `copilot_type_text`.\n"
+        "  6) If `copilot_click_element` returns `ok: false`, inspect the returned `available_controls` list in the tool response to see the exact spelling of visible buttons/tabs on screen (or call `copilot_scroll_page` if it's lower down) instead of blindly retrying the same label!\n"
         "- You ALSO have full access to AVTARA backend tools (`query_salesforce`, `draft_and_queue_email`, `approve_and_send_queued_email`, calendar scheduling) whenever they ask.\n"
         + (f"\n{org_profile}\n" if org_profile else "")
         + (f"\n{scoped_mem}\n" if scoped_mem else "")
@@ -1603,7 +1604,7 @@ async def ws_copilot_live(ws: WebSocket) -> None:
         "copilot_type_text",
         "copilot_scroll_page",
     }
-    RISKY_LABELS = ("save", "delete", "remove", "submit", "send", "approve", "activate", "deploy", "publish")
+    RISKY_LABELS = ("save", "delete", "remove", "submit", "send", "approve", "activate", "deploy", "publish", "mark as current", "mark stage")
 
     try:
         while not browser_closed:
