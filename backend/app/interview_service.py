@@ -131,7 +131,13 @@ def get_interview(org_id: str, interview_id: int) -> dict[str, Any] | None:
         c.close()
 
 
-def get_active_interview(org_id: str) -> dict[str, Any] | None:
+def get_active_interview(org_id: str, interview_id: int | None = None) -> dict[str, Any] | None:
+    """Resolve an active interview, strictly isolated by interview_id when provided for parallel interviews."""
+    if interview_id is not None:
+        iv = get_interview(org_id, int(interview_id))
+        if iv and iv.get("status") in ("in_progress", "scheduled"):
+            return iv
+        return None
     for iv in list_interviews(org_id, limit=10):
         if iv.get("status") == "in_progress":
             return iv
@@ -241,6 +247,7 @@ def start_interview_bot(org_id: str, interview_id: int) -> dict[str, Any]:
         voice="Aoede",
         screenshare_resolution="720p",
         webcam_resolution="360p",
+        interview_id=interview_id,
     )
     return {"ok": True, "interview": get_interview(org_id, interview_id), "bot": bot}
 

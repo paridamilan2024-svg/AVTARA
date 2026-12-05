@@ -19,6 +19,39 @@ export default function SettingsView({ onModelUpdated }) {
   const [vocabInput, setVocabInput] = useState('');
   const [savingVocab, setSavingVocab] = useState(false);
 
+  // Scoped Context Memory (Personal / Project / Org)
+  const [memories, setMemories] = useState([]);
+  const [memScope, setMemScope] = useState('org');
+  const [memProject, setMemProject] = useState('');
+  const [memTitle, setMemTitle] = useState('');
+  const [memContent, setMemContent] = useState('');
+  const [memFilter, setMemFilter] = useState('all');
+  const [savingMem, setSavingMem] = useState(false);
+
+  // Cost & Monthly Budget Controls
+  const [costSummary, setCostSummary] = useState(null);
+  const [budgetLimit, setBudgetLimit] = useState('50');
+  const [budgetAlertPct, setBudgetAlertPct] = useState('80');
+  const [budgetHardStop, setBudgetHardStop] = useState(false);
+  const [savingBudget, setSavingBudget] = useState(false);
+
+  const loadMemories = () => {
+    apiFetch('/api/org/memory')
+      .then((res) => setMemories(res.memories || []))
+      .catch(() => {});
+  };
+
+  const loadCosts = () => {
+    apiFetch('/api/org/costs')
+      .then((res) => {
+        setCostSummary(res);
+        if (res.monthly_limit_usd != null) setBudgetLimit(String(res.monthly_limit_usd));
+        if (res.alert_threshold_pct != null) setBudgetAlertPct(String(res.alert_threshold_pct));
+        setBudgetHardStop(Boolean(res.hard_stop));
+      })
+      .catch(() => {});
+  };
+
   const loadPolicies = () => {
     apiFetch('/api/org/policies-kb')
       .then((res) => setPolicies(res.documents || []))
@@ -42,6 +75,8 @@ export default function SettingsView({ onModelUpdated }) {
       .catch(() => {});
     loadPolicies();
     loadVocab();
+    loadMemories();
+    loadCosts();
   }, []);
 
   const saveAiConfig = async (e) => {
@@ -319,6 +354,218 @@ export default function SettingsView({ onModelUpdated }) {
             </div>
           )}
         </div>
+
+        {/* Scoped Context Memory (Personal / Project / Org) */}
+        <form
+          className="settings-card"
+          style={{ marginTop: 18 }}
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!memContent.trim()) return;
+            setSavingMem(true);
+            try {
+              await apiFetch('/api/org/memory', {
+                method: 'POST',
+                body: JSON.stringify({
+                  visibility: memScope,
+                  project_key: memScope === 'project' ? memProject : '',
+                  title: memTitle,
+                  content: memContent,
+                }),
+              });
+              setMemTitle('');
+              setMemContent('');
+              setMemProject('');
+              setNotice(`Saved ${memScope} memory.`);
+              loadMemories();
+            } catch (err) {
+              setNotice(`Could not save memory: ${err.message}`);
+            } finally {
+              setSavingMem(false);
+            }
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <h2 className="section-label" style={{ margin: 0 }}>Scoped Context Memory (Personal / Project / Org)</h2>
+            <div style={{ display: 'flex', gap: 6 }}>
+              {['all', 'personal', 'project', 'org'].map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  className={memFilter === f ? 'btn-primary' : 'btn-ghost'}
+                  style={{ padding: '4px 10px', fontSize: 12 }}
+                  onClick={() => setMemFilter(f)}
+                >
+                  {f.charAt(0).toUpperCase() + f.slice(1)}
+                </button>
+              ))}
+            </div>
+          </div>
+          <p className="muted" style={{ marginTop: 6, marginBottom: 10 }}>
+            Personal memories are strictly private to your account. Project and Org memories are shared within this workspace.
+          </p>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <label className="field">
+              <span>Visibility Scope</span>
+              <select value={memScope} onChange={(e) => setMemScope(e.target.value)}>
+                <option value="personal">Personal (Only Me)</option>
+                <option value="project">Project (Scoped)</option>
+                <option value="org">Org-Wide (Company)</option>
+              </select>
+            </label>
+            <label className="field">
+              <span>{memScope === 'project' ? 'Project Key' : 'Title'}</span>
+              {memScope === 'project' ? (
+                <input
+                  type="text"
+                  value={memProject}
+                  onChange={(e) => setMemProject(e.target.value)}
+                  placeholder="e.g. q3-crm-migration"
+                />
+              ) : (
+                <input
+                  type="text"
+                  value={memTitle}
+                  onChange={(e) => setMemTitle(e.target.value)}
+                  placeholder="Short label"
+                />
+              )}
+            </label>
+          </div>
+          <label className="field">
+            <span>Memory / Preference / Rule</span>
+            <textarea
+              rows={2}
+              required
+              value={memContent}
+              onChange={(e) => setMemContent(e.target.value)}
+              placeholder="e.g. Always CC finance@company.com on enterprise quotes over $10k."
+            />
+          </label>
+          <div className="modal-foot">
+            <button type="submit" className="btn-primary" disabled={savingMem}>
+              {savingMem ? 'Saving...' : 'Save Scoped Memory'}
+            </button>
+          </div>
+          {memories.length > 0 && (
+            <div style={{ marginTop: 12, display: 'grid', gap: 6 }}>
+              {memories
+                .filter((m) => memFilter === 'all' || m.visibility === memFilter)
+                .map((m) => (
+                  <div key={m.id} className="skill-item">
+                    <div className="skill-head">
+                      <span className="skill-name">{m.title || 'Memory'}</span>
+                      <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                        <span className="status-pill status-ok">
+                          {m.visibility}{m.project_key ? `:${m.project_key}` : ''}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn-ghost"
+                          style={{ padding: '2px 8px', fontSize: 11 }}
+                          onClick={async () => {
+                            try {
+                              await apiFetch(`/api/org/memory/${m.id}`, { method: 'DELETE' });
+                              loadMemories();
+                            } catch (err) {
+                              setNotice(`Could not delete memory: ${err.message}`);
+                            }
+                          }}
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </div>
+                    <p className="skill-desc">{m.content}</p>
+                  </div>
+                ))}
+            </div>
+          )}
+        </form>
+
+        {/* Cost & Monthly Budget Controls */}
+        <form
+          className="settings-card"
+          style={{ marginTop: 18 }}
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setSavingBudget(true);
+            try {
+              await apiFetch('/api/org/budget', {
+                method: 'PUT',
+                body: JSON.stringify({
+                  monthly_limit_usd: Number(budgetLimit) || 50,
+                  alert_threshold_pct: Number(budgetAlertPct) || 80,
+                  hard_stop: budgetHardStop,
+                }),
+              });
+              setNotice('Monthly AI budget policy updated.');
+              loadCosts();
+            } catch (err) {
+              setNotice(`Could not update budget: ${err.message}`);
+            } finally {
+              setSavingBudget(false);
+            }
+          }}
+        >
+          <h2 className="section-label">Cost &amp; Monthly Budget Controls</h2>
+          {costSummary && (
+            <div style={{ marginBottom: 12 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, marginBottom: 6 }}>
+                <span>
+                  Month ({costSummary.month}) Spend: <strong>${Number(costSummary.month_spend_usd || 0).toFixed(4)}</strong>
+                </span>
+                <span>
+                  Cap: <strong>${Number(costSummary.monthly_limit_usd || 50).toFixed(2)}</strong> ({costSummary.pct_used || 0}%)
+                </span>
+              </div>
+              <div style={{ height: 8, background: 'rgba(148,163,184,0.2)', borderRadius: 99, overflow: 'hidden' }}>
+                <div
+                  style={{
+                    height: '100%',
+                    width: `${Math.min(100, Number(costSummary.pct_used || 0))}%`,
+                    background: costSummary.hard_stop_reached ? '#ef4444' : costSummary.alert_triggered ? '#f59e0b' : '#22c55e',
+                  }}
+                />
+              </div>
+            </div>
+          )}
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <label className="field">
+              <span>Monthly Cap (USD)</span>
+              <input
+                type="number"
+                min="1"
+                step="1"
+                value={budgetLimit}
+                onChange={(e) => setBudgetLimit(e.target.value)}
+              />
+            </label>
+            <label className="field">
+              <span>Alert Threshold (%)</span>
+              <input
+                type="number"
+                min="1"
+                max="100"
+                value={budgetAlertPct}
+                onChange={(e) => setBudgetAlertPct(e.target.value)}
+              />
+            </label>
+          </div>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, margin: '8px 0 12px' }}>
+            <input
+              type="checkbox"
+              checked={budgetHardStop}
+              onChange={(e) => setBudgetHardStop(e.target.checked)}
+            />
+            <span>Enforce Hard Stop when monthly budget cap is reached</span>
+          </label>
+          <div className="modal-foot">
+            <button type="submit" className="btn-primary" disabled={savingBudget}>
+              {savingBudget ? 'Saving...' : 'Save Budget Policy'}
+            </button>
+          </div>
+        </form>
       </div>
     </div>
   );

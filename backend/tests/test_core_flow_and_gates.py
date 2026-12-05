@@ -457,3 +457,105 @@ def test_live_email_with_salesforce_excel_attachment(monkeypatch) -> None:
     assert sent_payloads[0]["attachment_name"] == "Salesforce_Contacts.xlsx"
     assert isinstance(sent_payloads[0]["attachment_bytes"], bytes)
     assert sent_payloads[0]["attachment_bytes"][:2] == b"PK"  # valid .xlsx ZIP header
+
+
+def test_parallel_interviews_isolation(monkeypatch) -> None:
+    from app import attendee_service, interview_service
+
+    client = TestClient(app)
+    org = client.post("/api/orgs", json={"name": "Parallel Hiring Corp"}).json()["org"]["id"]
+
+    iv1 = interview_service.create_interview(
+        org,
+        candidate_name="Alice Candidate",
+        candidate_email="alice@example.com",
+        role_title="Backend Engineer",
+        meet_url="https://meet.google.com/aaa-bbbb-ccc",
+    )
+    iv2 = interview_service.create_interview(
+        org,
+        candidate_name="Bob Candidate",
+        candidate_email="bob@example.com",
+        role_title="Frontend Engineer",
+        meet_url="https://meet.google.com/ddd-eeee-fff",
+    )
+
+    dispatched_payloads: list[dict] = []
+
+    def _fake_req(method: str, path: str, payload: dict | None = None):
+        if method == "GET":
+            return {"results": []}
+        if method == "POST" and path == "/api/v1/bots":
+            dispatched_payloads.append(payload or {})
+            return {"id": f"bot-{len(dispatched_payloads)}", "state": "joining"}
+        return {}
+
+    monkeypatch.setattr(attendee_service, "_request", _fake_req)
+
+    interview_service.start_interview_bot(org, int(iv1["id"]))
+    interview_service.start_interview_bot(org, int(iv2["id"]))
+
+    assert len(dispatched_payloads) == 2
+    assert f"interview_id={iv1['id']}" in dispatched_payloads[0]["websocket_settings"]["audio"]["url"]
+    assert f"interview_id={iv1['id']}" in dispatched_payloads[0]["websocket_settings"]["per_participant_video"]["url"]
+    assert f"interview_id={iv1['id']}" in dispatched_payloads[0]["webhooks"][0]["url"]
+    assert f"interview_id={iv2['id']}" in dispatched_payloads[1]["websocket_settings"]["audio"]["url"]
+
+    # Strict isolation by interview_id
+    r1 = interview_service.get_active_interview(org, interview_id=int(iv1["id"]))
+    r2 = interview_service.get_active_interview(org, interview_id=int(iv2["id"]))
+    assert r1 is not None and r1["candidate_name"] == "Alice Candidate"
+    assert r2 is not None and r2["candidate_name"] == "Bob Candidate"
+
+
+def test_scoped_memory_isolation_and_budget_hard_stop() -> None:
+    from app import governance_service
+
+    client = TestClient(app)
+    org = client.post("/api/orgs", json={"name": "Governance Corp"}).json()["org"]["id"]
+
+    # 1. Scoped memory isolation: personal memory is visible ONLY to owner_email
+    m_pers = governance_service.create_scoped_memory(
+        org,
+        visibility="personal",
+        owner_email="alice@corp.com",
+        title="My private notes",
+        content="Prefer short bullet points",
+    )
+    governance_service.create_scoped_memory(
+        org,
+        visibility="project",
+        owner_email="alice@corp.com",
+        project_key="crm-v2",
+        title="CRM Project Rule",
+        content="Always tag leads with Q4",
+    )
+    governance_service.create_scoped_memory(
+        org,
+        visibility="org",
+        owner_email="alice@corp.com",
+        title="Org Rule",
+        content="Never email external domains without approval",
+    )
+
+    alice_view = governance_service.list_scoped_memories(org, viewer_email="alice@corp.com")
+    bob_view = governance_service.list_scoped_memories(org, viewer_email="bob@corp.com")
+    assert any(m["id"] == m_pers["id"] for m in alice_view)
+    assert all(m["id"] != m_pers["id"] for m in bob_view)
+    assert len(bob_view) == 2
+
+    # 2. Cost & Budget hard stop enforcement
+    governance_service.update_org_budget(org, monthly_limit_usd=1.0, alert_threshold_pct=50, hard_stop=True)
+    governance_service.record_cost_usage(org, category="copilot", model="gemini-3.5-flash", actual_usd=1.25)
+    chk = governance_service.check_budget_allowed(org)
+    assert chk["allowed"] is False
+    assert chk["summary"]["hard_stop_reached"] is True
+
+    # 3. /api/copilot/assist returns 402 when hard stop is active
+    r = client.post(
+        "/api/copilot/assist",
+        headers={"X-Org-Id": org},
+        json={"goal": "What is on this screen?", "mode": "talk", "page_url": "https://example.salesforce.com"},
+    )
+    assert r.status_code == 402
+

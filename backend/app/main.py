@@ -3545,4 +3545,259 @@ def api_cancel_workflow_plan(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+# ── Enterprise Phase 2: Scoped Context Memory (Personal / Project / Org) ──────
+
+
+class ScopedMemoryBody(BaseModel):
+    visibility: str = "org"
+    project_key: str = ""
+    title: str = ""
+    content: str
+    source: str = "manual"
+
+
+@app.get("/api/org/memory")
+def api_list_scoped_memory(
+    visibility: str | None = None,
+    project_key: str | None = None,
+    limit: int = 60,
+    ctx: AuthContext = Depends(require_role("owner", "admin", "member")),
+) -> dict[str, Any]:
+    from .governance_service import list_scoped_memories
+
+    try:
+        items = list_scoped_memories(
+            ctx.org_id,
+            viewer_email=ctx.email or ctx.user_id,
+            visibility=visibility,
+            project_key=project_key,
+            limit=max(1, min(100, limit)),
+        )
+        return {"ok": True, "memories": items}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/org/memory")
+def api_create_scoped_memory(
+    body: ScopedMemoryBody,
+    ctx: AuthContext = Depends(require_role("owner", "admin", "member")),
+) -> dict[str, Any]:
+    from .governance_service import create_scoped_memory
+
+    try:
+        item = create_scoped_memory(
+            ctx.org_id,
+            visibility=body.visibility,
+            owner_email=ctx.email or ctx.user_id,
+            project_key=body.project_key,
+            title=body.title,
+            content=body.content,
+            source=body.source,
+        )
+        return {"ok": True, "memory": item}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/org/memory/{memory_id}")
+def api_delete_scoped_memory(
+    memory_id: int,
+    ctx: AuthContext = Depends(require_role("owner", "admin", "member")),
+) -> dict[str, Any]:
+    from .governance_service import delete_scoped_memory
+
+    try:
+        return delete_scoped_memory(
+            ctx.org_id,
+            memory_id,
+            viewer_email=ctx.email or ctx.user_id,
+            is_admin=ctx.role in ("owner", "admin"),
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+# ── Enterprise Phase 2: Cost & Monthly Budget Controls ────────────────────────
+
+
+class BudgetBody(BaseModel):
+    monthly_limit_usd: float
+    alert_threshold_pct: int = 80
+    hard_stop: bool = False
+
+
+@app.get("/api/org/budget")
+def api_get_org_budget(
+    ctx: AuthContext = Depends(require_role("owner", "admin", "member")),
+) -> dict[str, Any]:
+    from .governance_service import get_org_budget
+
+    return {"ok": True, "budget": get_org_budget(ctx.org_id)}
+
+
+@app.put("/api/org/budget")
+def api_update_org_budget(
+    body: BudgetBody,
+    ctx: AuthContext = Depends(require_role("owner", "admin")),
+) -> dict[str, Any]:
+    from .governance_service import update_org_budget
+
+    budget = update_org_budget(
+        ctx.org_id,
+        monthly_limit_usd=body.monthly_limit_usd,
+        alert_threshold_pct=body.alert_threshold_pct,
+        hard_stop=body.hard_stop,
+    )
+    return {"ok": True, "budget": budget}
+
+
+@app.get("/api/org/costs")
+def api_get_org_costs(
+    limit: int = 30,
+    ctx: AuthContext = Depends(require_role("owner", "admin", "member")),
+) -> dict[str, Any]:
+    from .governance_service import get_cost_summary
+
+    return {"ok": True, **get_cost_summary(ctx.org_id, limit=max(1, min(100, limit)))}
+
+
+# ── AVTARA Chrome Extension Copilot (Talk to Alex + Guided Give Control) ──────
+
+
+class CopilotAssistBody(BaseModel):
+    goal: str
+    mode: str = "talk"  # "talk" | "control"
+    page_url: str = ""
+    page_title: str = ""
+    screenshot_b64: str = ""
+    elements: list[dict[str, Any]] = []
+    history: list[dict[str, str]] = []
+
+
+@app.post("/api/copilot/assist")
+def api_copilot_assist(
+    body: CopilotAssistBody,
+    ctx: AuthContext = Depends(require_role("owner", "admin", "member")),
+) -> dict[str, Any]:
+    """Multimodal screen-aware Chrome Copilot endpoint for Salesforce & web apps.
+    - mode='talk': Alex sees the active tab screenshot and guides the user concisely.
+    - mode='control': Alex returns a single safe DOM action (click/type/scroll/done) with
+      requires_confirmation=true before any Save, Delete, Submit, or Send action.
+    """
+    from .governance_service import check_budget_allowed, get_scoped_memory_prompt_block, record_cost_usage
+
+    budget_check = check_budget_allowed(ctx.org_id)
+    if not budget_check["allowed"]:
+        raise HTTPException(status_code=402, detail=budget_check["reason"])
+
+    mode = (body.mode or "talk").strip().lower()
+    if mode not in ("talk", "control"):
+        mode = "talk"
+    goal = (body.goal or "").strip()
+    if not goal:
+        raise HTTPException(status_code=400, detail="goal is required")
+
+    s = get_settings()
+    if not s.get("google_api_key"):
+        return {
+            "ok": True,
+            "mode": mode,
+            "reply": "Alex is ready, but GOOGLE_API_KEY is not configured on the backend.",
+            "action": {"type": "none", "avtara_id": "", "text": "", "label": "", "requires_confirmation": False},
+        }
+
+    scoped_mem = get_scoped_memory_prompt_block(ctx.org_id, viewer_email=ctx.email or ctx.user_id)
+    elems_compact = json.dumps((body.elements or [])[:80], ensure_ascii=False)
+    hist_compact = json.dumps((body.history or [])[-8:], ensure_ascii=False)
+
+    if mode == "talk":
+        prompt = (
+            "You are Alex, AVTARA's live Chrome Copilot sitting on top of the user's Salesforce or web app.\n"
+            "Look at the screenshot and page context, and answer the user's question in 1-3 clear, natural spoken sentences.\n"
+            "Do NOT use markdown backticks or bullet lists; speak like a helpful senior colleague guiding them.\n"
+            f"Page: {body.page_title} ({body.page_url})\n"
+            + (f"\n{scoped_mem}\n" if scoped_mem else "")
+            + f"\nRecent conversation: {hist_compact}\n"
+            + f"User said: {goal}\n"
+            + 'Return ONLY valid JSON: {"reply": "your concise spoken guidance", "action": {"type": "none", "avtara_id": "", "text": "", "label": "", "requires_confirmation": false}}'
+        )
+    else:
+        prompt = (
+            "You are Alex, AVTARA's Guided Browser Control Copilot operating strictly inside the user's active tab.\n"
+            "Inspect the screenshot and the interactive DOM elements list (`avtara_id`, `tag`, `text`, `aria`, `type`, `placeholder`).\n"
+            "Choose ONLY ONE next safe step toward the user's goal.\n"
+            "SAFETY RULES:\n"
+            "- ONLY target an `avtara_id` present in the provided elements list.\n"
+            "- Set `requires_confirmation: true` whenever clicking Save, Submit, Delete, Send, Approve, Activate, or modifying/deleting records.\n"
+            "- If the goal is already complete on screen, return `type: \"done\"`.\n"
+            "- If you need to see lower on the page, return `type: \"scroll\"`.\n"
+            f"Page: {body.page_title} ({body.page_url})\n"
+            + (f"\n{scoped_mem}\n" if scoped_mem else "")
+            + f"\nInteractive Elements: {elems_compact}\n"
+            + f"\nPrevious steps: {hist_compact}\n"
+            + f"User Goal: {goal}\n"
+            + 'Return ONLY valid JSON: {"reply": "1 short spoken sentence explaining this step", '
+            '"action": {"type": "click|type|scroll|done|none", "avtara_id": "id or empty", "text": "text to type if type", '
+            '"label": "human label of element", "requires_confirmation": true|false}}'
+        )
+
+    try:
+        import base64 as _b64
+        from google import genai
+        from google.genai import types
+
+        client = genai.Client(api_key=s["google_api_key"])
+        parts: list[Any] = [types.Part.from_text(text=prompt)]
+        raw_img = (body.screenshot_b64 or "").strip()
+        if raw_img:
+            if "," in raw_img and raw_img.startswith("data:"):
+                raw_img = raw_img.split(",", 1)[1]
+            img_bytes = _b64.b64decode(raw_img)
+            parts.append(types.Part.from_bytes(data=img_bytes, mime_type="image/jpeg"))
+
+        model_name = "gemini-3.5-flash"
+        resp = client.models.generate_content(model=model_name, contents=parts)
+        raw_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", (resp.text or "{}").strip())
+        parsed = json.loads(raw_text)
+        reply = str(parsed.get("reply") or "I've analyzed the page.").strip()
+        action = parsed.get("action") if isinstance(parsed.get("action"), dict) else {}
+        act_type = str(action.get("type") or "none").lower()
+        if act_type not in ("click", "type", "scroll", "done", "none"):
+            act_type = "none"
+        label = str(action.get("label") or "").strip()
+        # Server-side safety belt: always require confirmation on destructive/commit labels
+        risky_words = ("save", "delete", "remove", "submit", "send", "approve", "activate", "deploy", "publish")
+        req_conf = bool(action.get("requires_confirmation")) or any(w in label.lower() for w in risky_words)
+
+        record_cost_usage(
+            ctx.org_id,
+            category="copilot",
+            model=model_name,
+            meta={"mode": mode, "url": (body.page_url or "")[:120]},
+        )
+        return {
+            "ok": True,
+            "mode": mode,
+            "reply": reply,
+            "action": {
+                "type": act_type,
+                "avtara_id": str(action.get("avtara_id") or ""),
+                "text": str(action.get("text") or ""),
+                "label": label,
+                "requires_confirmation": req_conf,
+            },
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "mode": mode,
+            "reply": f"I couldn't inspect this page step right now: {exc}",
+            "action": {"type": "none", "avtara_id": "", "text": "", "label": "", "requires_confirmation": False},
+        }
+
+
+
 

@@ -783,6 +783,8 @@ async def ws_live_voice(ws: WebSocket) -> None:
         return
     org_id = auth_ctx.org_id
     session_id = (ws.query_params.get("session_id") or "").strip()
+    raw_iv_id = (ws.query_params.get("interview_id") or "").strip()
+    interview_id_param: int | None = int(raw_iv_id) if raw_iv_id.isdigit() else None
     scope_key = f"{org_id}:{session_id}" if session_id else org_id
     usage = get_voice_usage(org_id)
     if usage["exceeded"]:
@@ -1069,6 +1071,8 @@ async def ws_attendee_audio(ws: WebSocket) -> None:
         return
     org_id = auth_ctx.org_id
     session_id = (ws.query_params.get("session_id") or "").strip()
+    raw_iv_id = (ws.query_params.get("interview_id") or "").strip()
+    interview_id_param: int | None = int(raw_iv_id) if raw_iv_id.isdigit() else None
     scope_key = f"{org_id}:{session_id}" if session_id else org_id
     usage = get_voice_usage(org_id)
     if usage["exceeded"]:
@@ -1093,10 +1097,15 @@ async def ws_attendee_audio(ws: WebSocket) -> None:
         except Exception:
             return ""
 
+    async def _resolve_iv() -> dict[str, Any] | None:
+        if interview_id_param is None:
+            return None
+        return await asyncio.to_thread(get_active_interview, org_id, interview_id_param)
+
     history, mem, active_iv, org_profile, vocab_txt = await asyncio.gather(
         asyncio.to_thread(compact_meeting_context, org_id),
         asyncio.to_thread(distilled_memory, org_id),
-        asyncio.to_thread(get_active_interview, org_id),
+        _resolve_iv(),
         asyncio.to_thread(get_org_profile_summary, org_id),
         asyncio.to_thread(_get_vocab_text, org_id),
     )
@@ -1302,6 +1311,8 @@ async def ws_attendee_video(ws: WebSocket) -> None:
         return
     org_id = auth_ctx.org_id
     session_id = (ws.query_params.get("session_id") or "").strip()
+    raw_iv_id = (ws.query_params.get("interview_id") or "").strip()
+    interview_id_param: int | None = int(raw_iv_id) if raw_iv_id.isdigit() else None
     scope_key = f"{org_id}:{session_id}" if session_id else org_id
     usage = get_voice_usage(org_id)
     if usage["exceeded"]:
@@ -1362,10 +1373,12 @@ async def ws_attendee_video(ws: WebSocket) -> None:
                 last_proctor = now
 
                 def _maybe_proctor(frame_kind: str = src_kind, frame_bytes: bytes = jpeg_bytes) -> None:
+                    if interview_id_param is None:
+                        return
                     try:
                         from .interview_service import analyze_proctoring_frame, get_active_interview
 
-                        iv = get_active_interview(org_id)
+                        iv = get_active_interview(org_id, interview_id=interview_id_param)
                         if iv:
                             analyze_proctoring_frame(org_id, int(iv["id"]), frame_kind, frame_bytes)
                     except Exception:
@@ -1380,6 +1393,8 @@ async def ws_attendee_video(ws: WebSocket) -> None:
 async def attendee_webhook(request: Request) -> dict:
     """Receive speaker-attributed transcripts and participant join/leave events from Attendee."""
     org_id = (request.query_params.get("org_id") or "00000000-0000-0000-0000-000000000001").strip()
+    raw_iv_id = (request.query_params.get("interview_id") or "").strip()
+    interview_id_param: int | None = int(raw_iv_id) if raw_iv_id.isdigit() else None
     from .auth import bot_auth_required, resolve_bot_context
 
     if bot_auth_required() and not resolve_bot_context(request.query_params.get("token"), org_id):
@@ -1398,14 +1413,15 @@ async def attendee_webhook(request: Request) -> dict:
         if text.strip():
             def _save_webhook_transcript() -> None:
                 add_meeting_message(org_id, "", speaker, text.strip())
-                try:
-                    from .interview_service import append_interview_transcript, get_active_interview
+                if interview_id_param is not None:
+                    try:
+                        from .interview_service import append_interview_transcript, get_active_interview
 
-                    iv = get_active_interview(org_id)
-                    if iv and not speaker.lower().startswith((iv.get("interviewer_name") or "kriti").lower()):
-                        append_interview_transcript(org_id, int(iv["id"]), speaker, text.strip())
-                except Exception:
-                    pass
+                        iv = get_active_interview(org_id, interview_id=interview_id_param)
+                        if iv and not speaker.lower().startswith((iv.get("interviewer_name") or "kriti").lower()):
+                            append_interview_transcript(org_id, int(iv["id"]), speaker, text.strip())
+                    except Exception:
+                        pass
                 _auto_enroll_from_meeting(org_id, speaker, participant_uuid=puuid, voice_hint="Auto-detected speaker in meeting")
 
             await asyncio.to_thread(_save_webhook_transcript)

@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "AVTARA Copilot — Alex for Salesforce & Web",
+  "version": "1.0.0",
+  "description": "Floating AVTARA copilot overlay with Talk to Alex (live screen vision + voice) and safety-gated Give Control inside your active tab.",
+  "permissions": ["activeTab", "storage"],
+  "host_permissions": [
+    "https://avtara-app-287548004965.asia-south1.run.app/*",
+    "http://localhost:8000/*",
+    "https://*.lightning.force.com/*",
+    "https://*.salesforce.com/*",
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "AVTARA Copilot Settings"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://*/*", "http://*/*"],
+      "js": ["content.js"],
+      "css": ["content.css"],
+      "run_at": "document_idle"
+    }
+  ]
+}

@@ -123,6 +123,7 @@ def join_meeting(
     voice: str = "Aoede",
     screenshare_resolution: str = "720p",
     webcam_resolution: str = "360p",
+    interview_id: int | None = None,
 ) -> dict[str, Any]:
     """Dispatch an Attendee bot to join a Meet/Zoom/Teams call (strictly 1 active bot per meeting URL)."""
     clean_url = (meet_url or "").strip()
@@ -201,6 +202,7 @@ def join_meeting(
         from .auth import create_bot_token
 
         q_tok = urllib.parse.quote(create_bot_token(org_id))
+        iv_qs = f"&interview_id={int(interview_id)}" if interview_id is not None else ""
 
         payload = {
             "meeting_url": clean_url,
@@ -209,18 +211,18 @@ def join_meeting(
             "voice_agent_settings": {"reserve_resources": True},
             "websocket_settings": {
                 "audio": {
-                    "url": f"{ws_base}/ws/attendee?org_id={q_org}&session_id={q_sid}&voice={q_voice}&token={q_tok}",
+                    "url": f"{ws_base}/ws/attendee?org_id={q_org}&session_id={q_sid}&voice={q_voice}&token={q_tok}{iv_qs}",
                     "sample_rate": 16000,
                 },
                 "per_participant_video": {
-                    "url": f"{ws_base}/ws/attendee-video?org_id={q_org}&session_id={q_sid}&token={q_tok}",
+                    "url": f"{ws_base}/ws/attendee-video?org_id={q_org}&session_id={q_sid}&token={q_tok}{iv_qs}",
                     "webcam_resolution": webcam_resolution,
                     "screenshare_resolution": screenshare_resolution,
                 },
             },
             "webhooks": [
                 {
-                    "url": f"{pub}/api/attendee/webhook?org_id={q_org}&session_id={q_sid}&token={q_tok}",
+                    "url": f"{pub}/api/attendee/webhook?org_id={q_org}&session_id={q_sid}&token={q_tok}{iv_qs}",
                     "triggers": ["transcript.update", "participant_events.join_leave"],
                 }
             ],
@@ -229,6 +231,7 @@ def join_meeting(
         state = {
             "bot_id": data.get("id"),
             "session_id": session_id,
+            "interview_id": int(interview_id) if interview_id is not None else None,
             "meet_url": clean_url,
             "status": data.get("state", "joining"),
             "screenshare_capture": True,
