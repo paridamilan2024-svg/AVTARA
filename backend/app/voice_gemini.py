@@ -1,9 +1,12 @@
 """Platform-managed Live Voice + Screen Share + Participant Awareness (/ws/live)."""
+from __future__ import annotations
+
 import asyncio
 import base64
 from datetime import datetime
 import json
 import time
+from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from google import genai
