@@ -378,8 +378,21 @@ async function startLiveSession() {
     } catch (_) {}
   };
 
-  ws.onclose = () => {
-    if (isLive) stopLiveSession();
+  ws.onerror = () => {
+    if (!isLive) {
+      stopLiveSession();
+      statusText.textContent = "Connection hiccup — click Start again.";
+    }
+  };
+
+  ws.onclose = (ev) => {
+    const wasLive = isLive;
+    stopLiveSession();
+    if (!wasLive) {
+      statusText.textContent = ev?.code === 4401
+        ? "Session expired — click Sign out (top right) and sign in again."
+        : "Disconnected before start — click Start again.";
+    }
   };
 }
 
