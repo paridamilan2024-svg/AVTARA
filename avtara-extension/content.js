@@ -1,172 +1,50 @@
 (() => {
-  if (window.__AVTARA_COPILOT_LOADED__) return;
-  window.__AVTARA_COPILOT_LOADED__ = true;
+  if (window.__AVTARA_CONTENT_V2__) return;
+  window.__AVTARA_CONTENT_V2__ = true;
 
-  let mode = "talk"; // "talk" | "control"
-  let history = [];
-  let controlActive = false;
-  let stopRequested = false;
-  let pendingConfirmResolver = null;
+  // Floating AV launcher button
+  const fab = document.createElement("button");
+  fab.id = "avtara-fab";
+  fab.type = "button";
+  fab.title = "Open AVTARA Live Copilot Side Panel";
+  fab.textContent = "AV";
+  document.documentElement.appendChild(fab);
+
+  // Remote-control indicator pill
+  const banner = document.createElement("div");
+  banner.id = "avtara-remote-banner";
+  banner.innerHTML = `<span class="dot"></span><span>Alex Cursor Active — press <b>ESC</b> anytime to pause mouse</span>`;
+  document.documentElement.appendChild(banner);
+
+  // AnyDesk-style Alex Virtual Cursor
+  const cursor = document.createElement("div");
+  cursor.id = "avtara-anydesk-cursor";
+  cursor.innerHTML = `
+    <svg width="26" height="26" viewBox="0 0 24 24" fill="none">
+      <path d="M4 2L20 10.5L12.5 13L9.5 20.5L4 2Z" fill="#4F46E5" stroke="#FFFFFF" stroke-width="2" stroke-linejoin="round"/>
+    </svg>
+    <div class="avtara-cursor-tag">Alex</div>
+  `;
+  document.documentElement.appendChild(cursor);
+
   let highlightedEl = null;
 
-  // Create root container
-  const root = document.createElement("div");
-  root.id = "avtara-copilot-root";
-  root.innerHTML = `
-    <div id="avtara-control-banner">
-      <span>AVTARA Control Active (Active Tab Only)</span>
-      <button id="avtara-stop-btn" type="button">Stop Control (ESC)</button>
-    </div>
-    <div id="avtara-panel">
-      <div class="avtara-head">
-        <div class="avtara-title"><span class="avtara-dot"></span> AVTARA Copilot (Alex)</div>
-        <button id="avtara-close-btn" class="avtara-close" type="button" title="Close">&times;</button>
-      </div>
-      <div class="avtara-tabs">
-        <button id="avtara-tab-talk" class="avtara-tab active" type="button">Talk to Alex</button>
-        <button id="avtara-tab-control" class="avtara-tab" type="button">Give Control</button>
-      </div>
-      <div class="avtara-body">
-        <div id="avtara-log" class="avtara-log">
-          <div class="avtara-msg-alex">Hi! I can see this tab. Ask me anything or switch to <b>Give Control</b> for guided click &amp; type automation.</div>
-        </div>
-        <div id="avtara-confirm-box" class="avtara-confirm-box">
-          <div id="avtara-confirm-text"></div>
-          <div style="display:flex;gap:8px;justify-content:flex-end;">
-            <button id="avtara-confirm-cancel" class="avtara-btn secondary" type="button">Cancel</button>
-            <button id="avtara-confirm-ok" class="avtara-btn" type="button">Approve Action</button>
-          </div>
-        </div>
-        <div class="avtara-input-row">
-          <input id="avtara-input" class="avtara-input" type="text" placeholder="Ask Alex about this screen..." />
-          <button id="avtara-mic-btn" class="avtara-btn secondary" type="button" title="Speak">Mic</button>
-          <button id="avtara-send-btn" class="avtara-btn" type="button">Go</button>
-        </div>
-      </div>
-    </div>
-    <button id="avtara-fab" type="button" title="Open AVTARA Copilot">AV</button>
-  `;
-  document.documentElement.appendChild(root);
-
-  const fab = root.querySelector("#avtara-fab");
-  const panel = root.querySelector("#avtara-panel");
-  const closeBtn = root.querySelector("#avtara-close-btn");
-  const tabTalk = root.querySelector("#avtara-tab-talk");
-  const tabControl = root.querySelector("#avtara-tab-control");
-  const logEl = root.querySelector("#avtara-log");
-  const inputEl = root.querySelector("#avtara-input");
-  const sendBtn = root.querySelector("#avtara-send-btn");
-  const micBtn = root.querySelector("#avtara-mic-btn");
-  const banner = root.querySelector("#avtara-control-banner");
-  const stopBtn = root.querySelector("#avtara-stop-btn");
-  const confirmBox = root.querySelector("#avtara-confirm-box");
-  const confirmText = root.querySelector("#avtara-confirm-text");
-  const confirmOk = root.querySelector("#avtara-confirm-ok");
-  const confirmCancel = root.querySelector("#avtara-confirm-cancel");
-
-  // Respect user visibility toggle
-  chrome.storage.local.get(["avtaraEnabled"], (res) => {
-    if (res.avtaraEnabled === false) {
-      root.style.display = "none";
-    }
-  });
-  chrome.storage.onChanged.addListener((changes) => {
-    if (changes.avtaraEnabled) {
-      root.style.display = changes.avtaraEnabled.newValue === false ? "none" : "block";
-    }
-  });
-
-  fab.addEventListener("click", () => panel.classList.toggle("open"));
-  closeBtn.addEventListener("click", () => panel.classList.remove("open"));
-
-  tabTalk.addEventListener("click", () => {
-    mode = "talk";
-    tabTalk.classList.add("active");
-    tabControl.classList.remove("active");
-    inputEl.placeholder = "Ask Alex about this screen...";
-  });
-
-  tabControl.addEventListener("click", () => {
-    mode = "control";
-    tabControl.classList.add("active");
-    tabTalk.classList.remove("active");
-    inputEl.placeholder = "Tell Alex what to click or fill on this tab...";
-  });
-
-  function stopControl() {
-    stopRequested = true;
-    controlActive = false;
-    banner.classList.remove("open");
-    clearHighlight();
-    if (pendingConfirmResolver) {
-      pendingConfirmResolver(false);
-      pendingConfirmResolver = null;
-      confirmBox.classList.remove("open");
-    }
-  }
-
-  stopBtn.addEventListener("click", () => {
-    stopControl();
-    appendMsg("alex", "Control stopped immediately.");
+  fab.addEventListener("click", () => {
+    try {
+      chrome.runtime.sendMessage({ type: "AVTARA_OPEN_SIDEPANEL" });
+    } catch (_) {}
   });
 
   window.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && controlActive) {
-      stopControl();
-      appendMsg("alex", "Control stopped via ESC key.");
+    if (e.key === "Escape" && cursor.classList.contains("visible")) {
+      cursor.classList.remove("visible");
+      banner.classList.remove("visible");
+      clearHighlight();
+      try {
+        chrome.runtime.sendMessage({ type: "AVTARA_ESC_STOP" });
+      } catch (_) {}
     }
   });
-
-  function appendMsg(role, text) {
-    const div = document.createElement("div");
-    div.className = role === "user" ? "avtara-msg-user" : "avtara-msg-alex";
-    div.textContent = text;
-    logEl.appendChild(div);
-    logEl.scrollTop = logEl.scrollHeight;
-  }
-
-  let audioCtx = null;
-  let currentSource = null;
-
-  async function speakText(text, audioB64, audioMime) {
-    try {
-      if (currentSource) {
-        try {
-          currentSource.stop();
-        } catch (_) {}
-        currentSource = null;
-      }
-      if (audioB64) {
-        const Ctx = window.AudioContext || window.webkitAudioContext;
-        if (Ctx) {
-          if (!audioCtx) audioCtx = new Ctx();
-          if (audioCtx.state === "suspended") await audioCtx.resume();
-          const binStr = atob(audioB64);
-          const bytes = new Uint8Array(binStr.length);
-          for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
-          const buf = await audioCtx.decodeAudioData(bytes.buffer.slice(0));
-          const src = audioCtx.createBufferSource();
-          src.buffer = buf;
-          src.connect(audioCtx.destination);
-          currentSource = src;
-          src.start(0);
-          return;
-        }
-      }
-      if (!window.speechSynthesis || !text) return;
-      window.speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(text);
-      u.rate = 1.04;
-      window.speechSynthesis.speak(u);
-    } catch (_) {
-      if (window.speechSynthesis && text) {
-        try {
-          window.speechSynthesis.cancel();
-          window.speechSynthesis.speak(new SpeechSynthesisUtterance(text));
-        } catch (__) {}
-      }
-    }
-  }
 
   function clearHighlight() {
     if (highlightedEl) {
@@ -175,241 +53,255 @@
     }
   }
 
-  // Track elements by avtara_id directly (works across Salesforce Lightning Shadow DOM!)
-  const elementMap = new Map();
+  function spawnRipple(x, y) {
+    const r = document.createElement("div");
+    r.className = "avtara-click-ripple";
+    r.style.left = `${x}px`;
+    r.style.top = `${y}px`;
+    document.documentElement.appendChild(r);
+    setTimeout(() => r.remove(), 600);
+  }
 
+  async function glideCursorTo(x, y) {
+    cursor.classList.add("visible");
+    banner.classList.add("visible");
+    const clampedX = Math.max(8, Math.min(window.innerWidth - 24, Math.round(x)));
+    const clampedY = Math.max(8, Math.min(window.innerHeight - 24, Math.round(y)));
+    cursor.style.transform = `translate(${clampedX}px, ${clampedY}px)`;
+    await new Promise((r) => setTimeout(r, 600));
+    spawnRipple(clampedX, clampedY);
+  }
+
+  // Deep Shadow DOM walker for Salesforce Lightning Web Components
   function collectDeepInteractive(node, out) {
-    if (!node || out.length >= 90) return;
-    const selector = 'button, a, input, textarea, select, [role="button"], [role="link"], [role="menuitem"], [role="tab"]';
+    if (!node || out.length >= 250) return;
+    const selector =
+      'button, a, input, textarea, select, [role="button"], [role="link"], [role="menuitem"], [role="tab"], [role="option"], lightning-button, lightning-input';
     if (node.querySelectorAll) {
       for (const el of node.querySelectorAll(selector)) {
-        if (root.contains(el)) continue;
+        if (el === fab || cursor.contains(el) || banner.contains(el)) continue;
         out.push(el);
-        if (out.length >= 90) return;
+        if (out.length >= 250) return;
       }
       for (const el of node.querySelectorAll("*")) {
-        if (el.shadowRoot && !root.contains(el)) {
+        if (el.shadowRoot) {
           collectDeepInteractive(el.shadowRoot, out);
-          if (out.length >= 90) return;
+          if (out.length >= 250) return;
         }
       }
     }
   }
 
-  function scanInteractiveElements() {
-    elementMap.clear();
-    const rawNodes = [];
-    collectDeepInteractive(document, rawNodes);
-    const seen = new Set();
-    const items = [];
+  function getElementLabel(el) {
+    return (
+      el.innerText ||
+      el.getAttribute("aria-label") ||
+      el.getAttribute("title") ||
+      el.getAttribute("placeholder") ||
+      el.getAttribute("data-label") ||
+      el.textContent ||
+      el.getAttribute("name") ||
+      ""
+    )
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function findBestElement(avtaraId, targetLabel, wantInput = false) {
+    const nodes = [];
+    collectDeepInteractive(document, nodes);
+    const needle = (targetLabel || "").trim().toLowerCase();
+    let best = null;
+    let bestScore = -1;
+
     let idx = 0;
-    for (const el of rawNodes) {
-      if (seen.has(el)) continue;
-      seen.add(el);
+    for (const el of nodes) {
       const rect = el.getBoundingClientRect();
       if (rect.width < 6 || rect.height < 6) continue;
       if (rect.bottom < 0 || rect.top > window.innerHeight) continue;
       const aid = `av-${idx++}`;
-      elementMap.set(aid, el);
-      const label = (
-        el.innerText ||
-        el.getAttribute("aria-label") ||
-        el.getAttribute("title") ||
-        el.getAttribute("placeholder") ||
-        el.getAttribute("name") ||
-        ""
-      )
-        .replace(/\s+/g, " ")
-        .trim()
-        .slice(0, 70);
-      if (!label && el.tagName.toLowerCase() !== "input" && el.tagName.toLowerCase() !== "textarea") continue;
-      items.push({
-        avtara_id: aid,
-        tag: el.tagName.toLowerCase(),
-        type: el.getAttribute("type") || "",
-        text: label,
-        aria: (el.getAttribute("aria-label") || "").slice(0, 60),
-      });
-      if (items.length >= 75) break;
+      const tag = el.tagName.toLowerCase();
+      const isInput = tag === "input" || tag === "textarea" || tag === "lightning-input";
+      if (wantInput && !isInput) continue;
+
+      if (avtaraId && aid === avtaraId) {
+        return el;
+      }
+
+      if (!needle) continue;
+      const lbl = getElementLabel(el).toLowerCase();
+      if (!lbl && !isInput) continue;
+
+      let score = 0;
+      if (lbl === needle) score = 100;
+      else if (lbl.startsWith(needle)) score = 80;
+      else if (lbl.includes(needle)) score = 60;
+      else if (needle.includes(lbl) && lbl.length >= 3) score = 40;
+
+      if (score > bestScore) {
+        bestScore = score;
+        best = el;
+      }
     }
-    return items;
+    return bestScore >= 40 ? best : null;
   }
 
-  function askUserConfirmation(label, actType) {
-    return new Promise((resolve) => {
-      pendingConfirmResolver = resolve;
-      confirmText.textContent = `Approval required before ${actType.toUpperCase()}: "${label || "this action"}". Proceed?`;
-      confirmBox.classList.add("open");
-    });
-  }
-
-  confirmOk.addEventListener("click", () => {
-    confirmBox.classList.remove("open");
-    if (pendingConfirmResolver) {
-      const r = pendingConfirmResolver;
-      pendingConfirmResolver = null;
-      r(true);
-    }
-  });
-
-  confirmCancel.addEventListener("click", () => {
-    confirmBox.classList.remove("open");
-    if (pendingConfirmResolver) {
-      const r = pendingConfirmResolver;
-      pendingConfirmResolver = null;
-      r(false);
-    }
-  });
-
-  function callBackend(goal, currentMode, elements) {
-    return new Promise((resolve) => {
+  function dispatchRealisticClick(el) {
+    const rect = el.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const opts = { bubbles: true, cancelable: true, composed: true, clientX: cx, clientY: cy, view: window };
+    el.dispatchEvent(new PointerEvent("pointerdown", opts));
+    el.dispatchEvent(new MouseEvent("mousedown", opts));
+    el.dispatchEvent(new PointerEvent("pointerup", opts));
+    el.dispatchEvent(new MouseEvent("mouseup", opts));
+    el.dispatchEvent(new MouseEvent("click", opts));
+    if (typeof el.click === "function") {
       try {
-        if (!chrome?.runtime?.id) {
-          resolve({ ok: false, reply: "Extension was reloaded — please refresh this browser tab (F5)." });
-          return;
-        }
-        chrome.runtime.sendMessage(
-          {
-            type: "AVTARA_ASSIST",
-            goal,
-            mode: currentMode,
-            page_url: window.location.href,
-            page_title: document.title,
-            elements,
-            history,
-          },
-          (resp) => {
-            if (chrome.runtime.lastError) {
-              resolve({ ok: false, reply: "Extension refreshed — please reload this tab (F5) and try again." });
-              return;
-            }
-            resolve(resp || { ok: false, reply: "No response from extension background." });
-          }
-        );
-      } catch (_) {
-        resolve({ ok: false, reply: "Extension was reloaded — please refresh this browser tab (F5)." });
-      }
-    });
+        el.click();
+      } catch (_) {}
+    }
   }
 
-  async function executeGoal(goal) {
-    const clean = (goal || "").trim();
-    if (!clean) return;
-    appendMsg("user", clean);
-    history.push({ role: "user", text: clean });
-    sendBtn.disabled = true;
+  function resolveSalesforceRoute(rawTarget) {
+    const t = (rawTarget || "").trim().toLowerCase().replace(/\s+/g, "");
+    const map = {
+      opportunity: "/lightning/o/Opportunity/list?filterName=Recent",
+      opportunities: "/lightning/o/Opportunity/list?filterName=Recent",
+      account: "/lightning/o/Account/list?filterName=Recent",
+      accounts: "/lightning/o/Account/list?filterName=Recent",
+      contact: "/lightning/o/Contact/list?filterName=Recent",
+      contacts: "/lightning/o/Contact/list?filterName=Recent",
+      lead: "/lightning/o/Lead/list?filterName=Recent",
+      leads: "/lightning/o/Lead/list?filterName=Recent",
+      case: "/lightning/o/Case/list?filterName=Recent",
+      cases: "/lightning/o/Case/list?filterName=Recent",
+      task: "/lightning/o/Task/home",
+      tasks: "/lightning/o/Task/home",
+      report: "/lightning/o/Report/home",
+      reports: "/lightning/o/Report/home",
+      dashboard: "/lightning/o/Dashboard/home",
+      dashboards: "/lightning/o/Dashboard/home",
+      flow: "/lightning/setup/Flows/home",
+      flows: "/lightning/setup/Flows/home",
+      objectmanager: "/lightning/setup/ObjectManager/home",
+      setup: "/lightning/setup/SetupOneHome/home",
+      home: "/lightning/page/home",
+    };
+    const path = map[t] || `/lightning/o/${(rawTarget || "Opportunity").trim()}/home`;
 
-    try {
-      if (mode === "talk") {
-        const res = await callBackend(clean, "talk", []);
-        const reply = res.reply || "Done.";
-        appendMsg("alex", reply);
-        history.push({ role: "alex", text: reply });
-        speakText(reply, res.audio_b64, res.audio_mime);
+    // Convert *.develop.my.salesforce-setup.com -> *.develop.lightning.force.com for CRM object tabs!
+    let origin = window.location.origin;
+    if (!path.startsWith("/lightning/setup/")) {
+      if (origin.includes(".my.salesforce-setup.com")) {
+        origin = origin.replace(".my.salesforce-setup.com", ".lightning.force.com");
+      } else if (origin.includes(".my.salesforce.com")) {
+        origin = origin.replace(".my.salesforce.com", ".lightning.force.com");
+      }
+    }
+    return `${origin}${path}`;
+  }
+
+  async function execAction(tool, args) {
+    if (tool === "copilot_open_salesforce_page") {
+      // Visually glide Alex cursor to the top-left App Launcher area first (AnyDesk feel!)
+      const launcher = findBestElement("", "App Launcher", false);
+      if (launcher) {
+        const rect = launcher.getBoundingClientRect();
+        await glideCursorTo(rect.left + rect.width / 2, rect.top + rect.height / 2);
       } else {
-        controlActive = true;
-        stopRequested = false;
-        banner.classList.add("open");
-
-        for (let step = 0; step < 6; step++) {
-          if (stopRequested) break;
-          const elements = scanInteractiveElements();
-          const res = await callBackend(clean, "control", elements);
-          const reply = res.reply || "Step analyzed.";
-          appendMsg("alex", reply);
-          history.push({ role: "alex", text: reply });
-          speakText(reply, res.audio_b64, res.audio_mime);
-
-          const act = res.action || {};
-          if (!res.ok || !act.type || act.type === "done" || act.type === "none") {
-            break;
-          }
-
-          if (act.type === "scroll") {
-            window.scrollBy({ top: 420, behavior: "smooth" });
-            await new Promise((r) => setTimeout(r, 700));
-            continue;
-          }
-
-          const target = act.avtara_id ? elementMap.get(act.avtara_id) || null : null;
-          if (!target) {
-            appendMsg("alex", `Could not locate "${act.label || act.avtara_id}" on this tab.`);
-            break;
-          }
-
-          clearHighlight();
-          highlightedEl = target;
-          target.classList.add("avtara-highlight-ring");
-          target.scrollIntoView({ behavior: "smooth", block: "center" });
-
-          if (act.requires_confirmation) {
-            const approved = await askUserConfirmation(act.label || act.avtara_id, act.type);
-            if (!approved || stopRequested) {
-              appendMsg("alex", "Action cancelled by user.");
-              break;
-            }
-          }
-
-          if (act.type === "click") {
-            target.click();
-          } else if (act.type === "type") {
-            target.focus();
-            const val = act.text || "";
-            if ("value" in target) {
-              const proto = Object.getPrototypeOf(target);
-              const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
-              if (setter) setter.call(target, val);
-              else target.value = val;
-              target.dispatchEvent(new Event("input", { bubbles: true }));
-              target.dispatchEvent(new Event("change", { bubbles: true }));
-            }
-          }
-          await new Promise((r) => setTimeout(r, 900));
-        }
-        stopControl();
+        await glideCursorTo(36, 68);
       }
-    } finally {
-      sendBtn.disabled = false;
+      const dest = resolveSalesforceRoute(args.target);
+      window.location.assign(dest);
+      return { ok: true, navigated_to: dest };
     }
+
+    if (tool === "copilot_scroll_page") {
+      const down = String(args.direction || "down").toLowerCase() !== "up";
+      await glideCursorTo(window.innerWidth * 0.55, window.innerHeight * 0.5);
+      window.scrollBy({ top: down ? 460 : -460, behavior: "smooth" });
+      return { ok: true, scrolled: down ? "down" : "up" };
+    }
+
+    if (tool === "copilot_click_element") {
+      const el = findBestElement(args.avtara_id, args.label, false);
+      if (!el) {
+        return { ok: false, error: `Could not find visible button/link matching '${args.label || args.avtara_id}'.` };
+      }
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      await new Promise((r) => setTimeout(r, 220));
+      const rect = el.getBoundingClientRect();
+      clearHighlight();
+      highlightedEl = el;
+      el.classList.add("avtara-highlight-ring");
+      await glideCursorTo(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      dispatchRealisticClick(el);
+      return { ok: true, clicked: getElementLabel(el) || args.label };
+    }
+
+    if (tool === "copilot_type_text") {
+      let el = findBestElement(args.avtara_id, args.label, true);
+      if (el && el.tagName.toLowerCase() === "lightning-input" && el.shadowRoot) {
+        el = el.shadowRoot.querySelector("input, textarea") || el;
+      }
+      if (!el) {
+        return { ok: false, error: `Could not find input field matching '${args.label || args.avtara_id}'.` };
+      }
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      await new Promise((r) => setTimeout(r, 220));
+      const rect = el.getBoundingClientRect();
+      clearHighlight();
+      highlightedEl = el;
+      el.classList.add("avtara-highlight-ring");
+      await glideCursorTo(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      dispatchRealisticClick(el);
+      el.focus();
+
+      const val = String(args.text || "");
+      const proto = Object.getPrototypeOf(el);
+      const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+      if (setter) setter.call(el, val);
+      else el.value = val;
+
+      el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, data: val }));
+      el.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+      el.dispatchEvent(new KeyboardEvent("keyup", { key: val.slice(-1) || "a", bubbles: true, composed: true }));
+
+      if (args.press_enter) {
+        const kOpts = { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, composed: true };
+        el.dispatchEvent(new KeyboardEvent("keydown", kOpts));
+        el.dispatchEvent(new KeyboardEvent("keypress", kOpts));
+        el.dispatchEvent(new KeyboardEvent("keyup", kOpts));
+      }
+      return { ok: true, typed: val, into: args.label };
+    }
+
+    return { ok: false, error: `Unknown tool: ${tool}` };
   }
 
-  sendBtn.addEventListener("click", () => {
-    const v = inputEl.value;
-    inputEl.value = "";
-    executeGoal(v);
-  });
-
-  inputEl.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      const v = inputEl.value;
-      inputEl.value = "";
-      executeGoal(v);
+  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    if (msg?.type === "AVTARA_PING") {
+      sendResponse({ ok: true });
+      return false;
     }
-  });
-
-  // Web Speech API voice input for Talk to Alex & Give Control
-  micBtn.addEventListener("click", () => {
-    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SR) {
-      appendMsg("alex", "Voice recognition is not supported in this browser tab. Please type your request.");
-      return;
+    if (msg?.type === "AVTARA_SET_CURSOR_VISIBLE") {
+      if (msg.visible) {
+        cursor.classList.add("visible");
+        banner.classList.add("visible");
+      } else {
+        cursor.classList.remove("visible");
+        banner.classList.remove("visible");
+        clearHighlight();
+      }
+      sendResponse({ ok: true });
+      return false;
     }
-    const rec = new SR();
-    rec.lang = "en-IN";
-    rec.interimResults = false;
-    micBtn.textContent = "...";
-    rec.onresult = (ev) => {
-      const transcript = ev.results?.[0]?.[0]?.transcript || "";
-      micBtn.textContent = "Mic";
-      if (transcript) executeGoal(transcript);
-    };
-    rec.onerror = () => {
-      micBtn.textContent = "Mic";
-    };
-    rec.onend = () => {
-      micBtn.textContent = "Mic";
-    };
-    rec.start();
+    if (msg?.type === "AVTARA_EXEC_ACTION") {
+      execAction(msg.tool, msg.args || {})
+        .then((res) => sendResponse(res))
+        .catch((err) => sendResponse({ ok: false, error: String(err?.message || err) }));
+      return true;
+    }
   });
 })();

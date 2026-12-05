@@ -1,22 +1,25 @@
 {
   "manifest_version": 3,
-  "name": "AVTARA Copilot — Alex for Salesforce & Web",
-  "version": "1.0.0",
-  "description": "Floating AVTARA copilot overlay with Talk to Alex (live screen vision + voice) and safety-gated Give Control inside your active tab.",
-  "permissions": ["activeTab", "storage"],
+  "name": "AVTARA Copilot — Live Voice & AnyDesk Cursor",
+  "version": "2.0.0",
+  "description": "Continuous Gemini Live voice + screen vision + AnyDesk-style remote cursor control for Salesforce and web apps.",
+  "permissions": ["activeTab", "tabs", "storage", "sidePanel", "scripting"],
   "host_permissions": [
     "https://avtara-app-287548004965.asia-south1.run.app/*",
     "http://localhost:8000/*",
     "https://*.lightning.force.com/*",
     "https://*.salesforce.com/*",
+    "https://*.salesforce-setup.com/*",
     "<all_urls>"
   ],
   "background": {
     "service_worker": "background.js"
   },
   "action": {
-    "default_popup": "popup.html",
-    "default_title": "AVTARA Copilot Settings"
+    "default_title": "Open AVTARA Live Copilot"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
   },
   "content_scripts": [
     {

@@ -1446,3 +1446,321 @@ async def attendee_webhook(request: Request) -> dict:
             summarize_and_extract_tasks(org_id)
 
     return {"ok": True}
+
+
+# ── AVTARA Chrome Extension Live Copilot (Continuous Audio + AnyDesk Cursor) ──
+
+_COPILOT_BROWSER_FN_DECLS = [
+    types.FunctionDeclaration(
+        name="copilot_open_salesforce_page",
+        description=(
+            "Take remote mouse control (AnyDesk-style virtual cursor) and navigate the user's active Salesforce tab "
+            "directly to a standard Salesforce page or Setup tool. ALWAYS prefer this tool whenever the user asks to "
+            "open or go to Opportunities, Accounts, Contacts, Leads, Cases, Tasks, Reports, Dashboards, Flows, "
+            "Object Manager, or Setup Home—even if they are currently on salesforce-setup.com!"
+        ),
+        parameters=types.Schema(
+            type="OBJECT",
+            properties={
+                "target": types.Schema(
+                    type="STRING",
+                    description="Target Salesforce page: Opportunity, Account, Contact, Lead, Case, Task, Report, Dashboard, Flow, ObjectManager, Setup, or Home",
+                ),
+            },
+            required=["target"],
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="copilot_click_element",
+        description=(
+            "Move the AnyDesk-style Alex cursor smoothly to a visible button, tab, link, or field on the active browser tab "
+            "and click it. Pass avtara_id and/or the visible label from [ACTIVE TAB ELEMENTS]. "
+            "Save/Delete/Submit/Send/Approve/Activate actions automatically pause for user confirmation."
+        ),
+        parameters=types.Schema(
+            type="OBJECT",
+            properties={
+                "avtara_id": types.Schema(type="STRING", description="Element ID from [ACTIVE TAB ELEMENTS], e.g. av-3"),
+                "label": types.Schema(type="STRING", description="Visible text or aria-label of the button/link to click, e.g. 'New' or 'Save'"),
+            },
+            required=["label"],
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="copilot_type_text",
+        description="Move the AnyDesk-style Alex cursor to an input/search/textarea field on the active tab, focus it, and type text.",
+        parameters=types.Schema(
+            type="OBJECT",
+            properties={
+                "avtara_id": types.Schema(type="STRING", description="Input element ID from [ACTIVE TAB ELEMENTS], e.g. av-5"),
+                "label": types.Schema(type="STRING", description="Field label or placeholder, e.g. 'Opportunity Name' or 'Quick Find'"),
+                "text": types.Schema(type="STRING", description="Exact text to type into the field"),
+                "press_enter": types.Schema(type="BOOLEAN", description="Set true to press Enter after typing (useful for search boxes)"),
+            },
+            required=["label", "text"],
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="copilot_scroll_page",
+        description="Smoothly scroll the user's active browser tab up or down to reveal more fields or records.",
+        parameters=types.Schema(
+            type="OBJECT",
+            properties={
+                "direction": types.Schema(type="STRING", description="'down' or 'up'"),
+            },
+            required=["direction"],
+        ),
+    ),
+]
+
+
+@router.websocket("/ws/copilot-live")
+async def ws_copilot_live(ws: WebSocket) -> None:
+    """Continuous Gemini 3.8 Live voice + live tab vision + AnyDesk-style remote cursor control
+    for the AVTARA Chrome Extension Side Panel. Stays connected seamlessly across tab navigations!
+    """
+    await ws.accept()
+    s = get_settings()
+    if not s["google_api_key"]:
+        await ws.send_json({"type": "error", "text": "GOOGLE_API_KEY is not configured."})
+        await ws.close()
+        return
+
+    org_id_param = (ws.query_params.get("org_id") or "").strip() or None
+    ws_token = (ws.query_params.get("token") or "").strip() or None
+    from .auth import resolve_auth_context_from_token
+
+    try:
+        auth_ctx = resolve_auth_context_from_token(ws_token, requested_org_id=org_id_param)
+    except Exception as exc:
+        await ws.send_json({"type": "error", "text": getattr(exc, "detail", "Unauthorized WebSocket session.")})
+        await ws.close(code=4401)
+        return
+
+    org_id = auth_ctx.org_id
+    voice = (ws.query_params.get("voice") or s["gemini_voice"] or "Aoede").strip()
+    if voice not in {"Aoede", "Puck", "Charon", "Kore", "Fenrir"}:
+        voice = "Aoede"
+
+    from .governance_service import get_scoped_memory_prompt_block
+    from .org_intelligence import get_org_profile_summary
+
+    org_profile = get_org_profile_summary(org_id)
+    scoped_mem = get_scoped_memory_prompt_block(org_id, viewer_email=auth_ctx.email or auth_ctx.user_id)
+
+    sys_prompt = (
+        "You are Alex, AVTARA's real-time Voice & Remote-Cursor Copilot inside the user's Chrome browser.\n"
+        "You have continuous 2-way voice, live screenshots of their active tab, and an AnyDesk-style remote mouse cursor!\n"
+        "CORE BEHAVIOR RULES:\n"
+        "- Speak naturally, warmly, and concisely in English by default (or Hindi / Odia ONLY if the user speaks Hindi or Odia). "
+        "Understand Indian-accented English naturally and ignore faint background noise.\n"
+        "- Keep spoken answers short (1-2 sentences) so conversation flows effortlessly.\n"
+        "- REMOTE CURSOR CONTROL (ANYDESK STYLE): Whenever the user asks you to open, go to, click, fill, search, or scroll on their screen:\n"
+        "  1) Briefly say what you're doing in 1 short sentence (e.g. 'Sure, taking you to Opportunities now.') AND call the matching browser tool!\n"
+        "  2) For Salesforce navigation (Opportunities, Accounts, Contacts, Leads, Cases, Reports, Dashboards, Flows, Object Manager, Setup), "
+        "ALWAYS call `copilot_open_salesforce_page(target=...)` first—it works directly even from Setup without getting stuck in menus!\n"
+        "  3) For clicking buttons/tabs/links ('New', 'Edit', record links, etc.), call `copilot_click_element` using `avtara_id` and `label` from the latest `[ACTIVE TAB ELEMENTS]` update.\n"
+        "  4) For typing into inputs, call `copilot_type_text`.\n"
+        "  5) NEVER loop or repeat the exact same click/type action more than once if it already ran—wait for the tool result and fresh screen update, then tell the user what's ready!\n"
+        "- You ALSO have full access to AVTARA backend tools (`query_salesforce`, `draft_and_queue_email`, `approve_and_send_queued_email`, calendar scheduling) whenever they ask.\n"
+        + (f"\n{org_profile}\n" if org_profile else "")
+        + (f"\n{scoped_mem}\n" if scoped_mem else "")
+    )
+
+    copilot_tools = [
+        types.Tool(
+            function_declarations=list(_LIVE_CALENDAR_TOOLS[0].function_declarations) + _COPILOT_BROWSER_FN_DECLS
+        )
+    ]
+
+    client = genai.Client(api_key=s["google_api_key"], http_options=types.HttpOptions(api_version="v1beta"))
+    resume_handle: str | None = None
+    browser_closed = False
+    reconnects = 0
+    control_enabled = True
+    pending_browser_calls: dict[str, asyncio.Future] = {}
+    last_elements_sig = ""
+    started_at = time.monotonic()
+
+    def _build_cfg(handle: str | None) -> types.LiveConnectConfig:
+        return types.LiveConnectConfig(
+            response_modalities=["AUDIO"],
+            system_instruction=sys_prompt,
+            speech_config=types.SpeechConfig(
+                voice_config=types.VoiceConfig(prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice))
+            ),
+            input_audio_transcription=types.AudioTranscriptionConfig(),
+            output_audio_transcription=types.AudioTranscriptionConfig(),
+            realtime_input_config=_LIVE_VAD_CONFIG,
+            context_window_compression=types.ContextWindowCompressionConfig(sliding_window=types.SlidingWindow()),
+            session_resumption=types.SessionResumptionConfig(handle=handle),
+            tools=copilot_tools,
+        )
+
+    BROWSER_TOOL_NAMES = {
+        "copilot_open_salesforce_page",
+        "copilot_click_element",
+        "copilot_type_text",
+        "copilot_scroll_page",
+    }
+    RISKY_LABELS = ("save", "delete", "remove", "submit", "send", "approve", "activate", "deploy", "publish")
+
+    try:
+        while not browser_closed:
+            try:
+                async with client.aio.live.connect(
+                    model=s["gemini_live_model"],
+                    config=_build_cfg(resume_handle),
+                ) as session:
+                    bg_tool_tasks: set[asyncio.Task] = set()
+
+                    async def _dispatch_browser_tool(call_id: str, name: str, args: dict) -> dict:
+                        if not control_enabled:
+                            return {
+                                "ok": False,
+                                "error": "Mouse control is currently toggled OFF by the user in the AVTARA panel. Guide them verbally or ask them to turn ON 'Allow Mouse Control'.",
+                            }
+                        lbl = str(args.get("label") or args.get("target") or "").lower()
+                        req_conf = name == "copilot_click_element" and any(w in lbl for w in RISKY_LABELS)
+                        loop = asyncio.get_running_loop()
+                        fut: asyncio.Future = loop.create_future()
+                        pending_browser_calls[call_id] = fut
+                        try:
+                            await ws.send_json(
+                                {
+                                    "type": "browser_action",
+                                    "call_id": call_id,
+                                    "tool": name,
+                                    "args": args,
+                                    "requires_confirmation": req_conf,
+                                }
+                            )
+                            res = await asyncio.wait_for(fut, timeout=30.0)
+                            return res if isinstance(res, dict) else {"ok": True, "result": str(res)}
+                        except asyncio.TimeoutError:
+                            return {"ok": False, "error": "Timed out waiting for browser tab action."}
+                        finally:
+                            pending_browser_calls.pop(call_id, None)
+
+                    async def _run_calls(function_calls: list) -> None:
+                        fn_resps = []
+                        for idx, fc in enumerate(function_calls):
+                            cid = str(fc.id or f"call-{int(time.time()*1000)}-{idx}")
+                            fargs = dict(fc.args or {})
+                            try:
+                                if fc.name in BROWSER_TOOL_NAMES:
+                                    out = await _dispatch_browser_tool(cid, fc.name, fargs)
+                                else:
+                                    out = await asyncio.to_thread(
+                                        _execute_live_tool,
+                                        org_id,
+                                        fc.name,
+                                        fargs,
+                                        auth_ctx.user_id,
+                                        auth_ctx.role,
+                                    )
+                            except Exception as exc:
+                                out = {"ok": False, "error": str(exc)}
+                            fn_resps.append(types.FunctionResponse(id=fc.id, name=fc.name, response=out))
+                        try:
+                            await session.send_tool_response(function_responses=fn_resps)
+                        except Exception:
+                            pass
+
+                    async def from_extension() -> None:
+                        nonlocal browser_closed, control_enabled, last_elements_sig
+                        while True:
+                            msg = await ws.receive()
+                            if msg["type"] == "websocket.disconnect":
+                                browser_closed = True
+                                return
+                            if msg.get("bytes"):
+                                await session.send_realtime_input(
+                                    audio=types.Blob(data=msg["bytes"], mime_type="audio/pcm;rate=16000")
+                                )
+                            elif msg.get("text"):
+                                payload = json.loads(msg["text"])
+                                mtype = payload.get("type")
+                                if mtype == "set_control":
+                                    control_enabled = bool(payload.get("enabled", True))
+                                elif mtype == "browser_action_result":
+                                    cid = str(payload.get("call_id") or "")
+                                    fut = pending_browser_calls.get(cid)
+                                    if fut and not fut.done():
+                                        fut.set_result(payload.get("result") or {"ok": True})
+                                elif mtype == "tab_state":
+                                    b64 = (payload.get("screenshot_b64") or "").strip()
+                                    if b64:
+                                        if "," in b64 and b64.startswith("data:"):
+                                            b64 = b64.split(",", 1)[1]
+                                        try:
+                                            await session.send_realtime_input(
+                                                video=types.Blob(data=base64.b64decode(b64), mime_type="image/jpeg")
+                                            )
+                                        except Exception:
+                                            pass
+                                    last_elements_sig = str(payload.get("url") or "")
+                                elif mtype == "text" and payload.get("text"):
+                                    await session.send_realtime_input(text=str(payload["text"]).strip())
+
+                    async def from_gemini() -> None:
+                        nonlocal resume_handle
+                        while True:
+                            async for r in session.receive():
+                                sru = getattr(r, "session_resumption_update", None)
+                                if sru and getattr(sru, "resumable", False) and getattr(sru, "new_handle", None):
+                                    resume_handle = sru.new_handle
+                                if getattr(r, "tool_call", None) and r.tool_call.function_calls:
+                                    t = asyncio.create_task(_run_calls(list(r.tool_call.function_calls)))
+                                    bg_tool_tasks.add(t)
+                                    t.add_done_callback(bg_tool_tasks.discard)
+                                sc = r.server_content
+                                if not sc:
+                                    continue
+                                if sc.interrupted:
+                                    await ws.send_json({"type": "interrupted"})
+                                if sc.model_turn:
+                                    for part in sc.model_turn.parts or []:
+                                        if part.inline_data and part.inline_data.data:
+                                            await ws.send_bytes(part.inline_data.data)
+                                if sc.input_transcription and sc.input_transcription.text:
+                                    await ws.send_json({"type": "you", "text": sc.input_transcription.text})
+                                if sc.output_transcription and sc.output_transcription.text:
+                                    await ws.send_json({"type": "alex", "text": sc.output_transcription.text})
+                                if sc.turn_complete:
+                                    await ws.send_json({"type": "turn_complete"})
+
+                    tasks = [asyncio.create_task(from_extension()), asyncio.create_task(from_gemini())]
+                    done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                    for t in pending:
+                        t.cancel()
+                    for bt in list(bg_tool_tasks):
+                        bt.cancel()
+                    for t in done:
+                        t.result()
+            except WebSocketDisconnect:
+                browser_closed = True
+                break
+            except Exception as exc:
+                err_s = str(exc).lower()
+                is_transient = any(k in err_s for k in ("1011", "keepalive", "ping timeout", "1006", "1008", "goaway", "connectionclosed"))
+                if not browser_closed and is_transient and reconnects < 5:
+                    reconnects += 1
+                    await asyncio.sleep(0.4)
+                    continue
+                raise
+    except WebSocketDisconnect:
+        pass
+    except Exception as exc:
+        try:
+            await ws.send_json({"type": "error", "text": str(exc)})
+        except Exception:
+            pass
+    finally:
+        for fut in pending_browser_calls.values():
+            if not fut.done():
+                fut.cancel()
+        elapsed = int(round(time.monotonic() - started_at))
+        if elapsed > 0:
+            add_voice_seconds(org_id, elapsed)
+
