@@ -1454,55 +1454,92 @@ _COPILOT_BROWSER_FN_DECLS = [
     types.FunctionDeclaration(
         name="copilot_open_salesforce_page",
         description=(
-            "Take remote mouse control (AnyDesk-style virtual cursor) and navigate the user's active Salesforce tab "
-            "directly to a standard Salesforce page or Setup tool. ALWAYS prefer this tool whenever the user asks to "
-            "open or go to Opportunities, Accounts, Contacts, Leads, Cases, Tasks, Reports, Dashboards, Flows, "
-            "Object Manager, or Setup Home—even if they are currently on salesforce-setup.com!"
+            "Navigate the user's active Salesforce tab directly to ANY Salesforce CRM object, New-record screen, "
+            "or Setup / Admin / Developer page (even from salesforce-setup.com). "
+            "Examples: target='Opportunity', target='New Opportunity', target='Account', target='Lead', target='Contact', "
+            "target='Case', target='Report', target='Dashboard', target='Flows', target='Users', target='Profiles', "
+            "target='PermissionSets', target='ApexClasses', target='ObjectManager' (optionally pass object_name='Opportunity' "
+            "and section='FieldsAndRelationships' | 'PageLayouts' | 'ValidationRules' | 'LightningPages' | 'ApexTriggers' | 'Details')."
         ),
         parameters=types.Schema(
             type="OBJECT",
             properties={
                 "target": types.Schema(
                     type="STRING",
-                    description="Target Salesforce page: Opportunity, Account, Contact, Lead, Case, Task, Report, Dashboard, Flow, ObjectManager, Setup, or Home",
+                    description="Page or object name, e.g. 'Opportunity', 'New Opportunity', 'Account', 'Flows', 'ObjectManager', 'Users', 'Profiles', 'PermissionSets', 'Setup', 'Home', or a custom object like 'Invoice__c'",
+                ),
+                "object_name": types.Schema(
+                    type="STRING",
+                    description="Optional Salesforce object API name when opening Object Manager, e.g. 'Opportunity', 'Account', 'Lead'",
+                ),
+                "section": types.Schema(
+                    type="STRING",
+                    description="Optional Object Manager section: 'Details', 'FieldsAndRelationships', 'PageLayouts', 'LightningPages', 'ValidationRules', or 'ApexTriggers'",
                 ),
             },
             required=["target"],
         ),
     ),
     types.FunctionDeclaration(
-        name="copilot_click_element",
+        name="copilot_set_salesforce_field",
         description=(
-            "Move the AnyDesk-style Alex cursor smoothly to a visible button, tab, link, or field on the active browser tab "
-            "and click it. Pass avtara_id and/or the visible label from [ACTIVE TAB ELEMENTS]. "
-            "Save/Delete/Submit/Send/Approve/Activate actions automatically pause for user confirmation."
+            "Edit and set ANY field on a Salesforce Lightning Record page or modal (Text, Number, Currency, Date, Picklist, Checkbox, Textarea), "
+            "such as 'Order Number', 'Stage', 'Amount', 'Close Date', 'Next Step', 'Description', 'Lead Source', etc. "
+            "Automatically finds the field even if it is scrolled off-screen, clicks its inline 'Edit' pencil if needed, "
+            "types or selects the exact value using Salesforce LWC-compatible events, verifies the value is filled, "
+            "and if save=True clicks the Salesforce Save button!"
         ),
         parameters=types.Schema(
             type="OBJECT",
             properties={
-                "avtara_id": types.Schema(type="STRING", description="Element ID from [ACTIVE TAB ELEMENTS], e.g. av-3"),
-                "label": types.Schema(type="STRING", description="Visible text or aria-label of the button/link to click, e.g. 'New' or 'Save'"),
+                "field_label": types.Schema(
+                    type="STRING",
+                    description="Exact Salesforce field label on the page, e.g. 'Order Number', 'Stage', 'Amount', 'Tracking Number'",
+                ),
+                "value": types.Schema(
+                    type="STRING",
+                    description="Exact value to enter or picklist option to select, e.g. '565656' or 'Needs Analysis'",
+                ),
+                "save": types.Schema(
+                    type="BOOLEAN",
+                    description="Set true if the user also asked to save the record right after setting this field",
+                ),
+            },
+            required=["field_label", "value"],
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="copilot_click_element",
+        description=(
+            "Move the AnyDesk-style Alex cursor smoothly to a tab, button, link, or Stage Path chevron on the active browser tab "
+            "and click it (finds elements anywhere on the page and scrolls them into view automatically). "
+            "Pass clean visible label like 'Details', 'Related', 'Activity', 'New', 'Save', 'Needs Analysis', 'Mark as Current Stage'."
+        ),
+        parameters=types.Schema(
+            type="OBJECT",
+            properties={
+                "label": types.Schema(type="STRING", description="Clean visible text or title of the tab/button/link, e.g. 'Details' or 'New'"),
+                "avtara_id": types.Schema(type="STRING", description="Optional element ID if known"),
             },
             required=["label"],
         ),
     ),
     types.FunctionDeclaration(
         name="copilot_type_text",
-        description="Move the AnyDesk-style Alex cursor to an input/search/textarea field on the active tab, focus it, and type text.",
+        description="Move the AnyDesk-style Alex cursor to a search box or generic web input field and type text.",
         parameters=types.Schema(
             type="OBJECT",
             properties={
-                "avtara_id": types.Schema(type="STRING", description="Input element ID from [ACTIVE TAB ELEMENTS], e.g. av-5"),
-                "label": types.Schema(type="STRING", description="Field label or placeholder, e.g. 'Opportunity Name' or 'Quick Find'"),
-                "text": types.Schema(type="STRING", description="Exact text to type into the field"),
-                "press_enter": types.Schema(type="BOOLEAN", description="Set true to press Enter after typing (useful for search boxes)"),
+                "label": types.Schema(type="STRING", description="Input label or placeholder, e.g. 'Search...' or 'Quick Find'"),
+                "text": types.Schema(type="STRING", description="Exact text to type"),
+                "press_enter": types.Schema(type="BOOLEAN", description="True to press Enter after typing"),
             },
             required=["label", "text"],
         ),
     ),
     types.FunctionDeclaration(
         name="copilot_scroll_page",
-        description="Smoothly scroll the user's active browser tab up or down to reveal more fields or records.",
+        description="Smoothly scroll the active Salesforce container or web page 'down' or 'up' ONCE.",
         parameters=types.Schema(
             type="OBJECT",
             properties={
@@ -1549,21 +1586,24 @@ async def ws_copilot_live(ws: WebSocket) -> None:
     scoped_mem = get_scoped_memory_prompt_block(org_id, viewer_email=auth_ctx.email or auth_ctx.user_id)
 
     sys_prompt = (
-        "You are Alex, AVTARA's real-time Voice & Remote-Cursor Copilot inside the user's Chrome browser.\n"
-        "You have continuous 2-way voice, live screenshots of their active tab, and an AnyDesk-style remote mouse cursor!\n"
-        "CORE BEHAVIOR RULES:\n"
-        "- Speak naturally, warmly, and concisely in English by default (or Hindi / Odia ONLY if the user speaks Hindi or Odia). "
-        "Understand Indian-accented English naturally and ignore faint background noise.\n"
-        "- Keep spoken answers short (1-2 sentences) so conversation flows effortlessly.\n"
-        "- REMOTE CURSOR CONTROL (ANYDESK STYLE): Whenever the user asks you to open, go to, click, fill, search, or scroll on their screen:\n"
-        "  1) Briefly say what you're doing in 1 short sentence (e.g. 'Sure, taking you to Opportunities now.') AND call the matching browser tool!\n"
-        "  2) For Salesforce navigation (Opportunities, Accounts, Contacts, Leads, Cases, Reports, Dashboards, Flows, Object Manager, Setup), "
-        "ALWAYS call `copilot_open_salesforce_page(target=...)` first—it works directly even from Setup without getting stuck in menus!\n"
-        "  3) For clicking buttons/tabs/links ('New', 'Edit', 'Details', 'Related', Path stages like 'Needs Analysis', record links, etc.), call `copilot_click_element` with the clean visible `label` (e.g. `label='Details'` or `label='Needs Analysis'`—do NOT append extra words like 'tab' or 'button').\n"
-        "  4) SALESFORCE STAGE PATH RULE: In Salesforce Lightning, changing an Opportunity or Lead stage on the Path bar is a 2-step UI flow: Step 1: call `copilot_click_element(label='Needs Analysis')` (or whichever stage they asked for) to select that chevron on the Path; Step 2: immediately call `copilot_click_element(label='Mark as Current Stage')` (the user will get an Approve prompt before it commits)!\n"
-        "  5) For typing into inputs, call `copilot_type_text`.\n"
-        "  6) If `copilot_click_element` returns `ok: false`, inspect the returned `available_controls` list in the tool response to see the exact spelling of visible buttons/tabs on screen (or call `copilot_scroll_page` if it's lower down) instead of blindly retrying the same label!\n"
-        "- You ALSO have full access to AVTARA backend tools (`query_salesforce`, `draft_and_queue_email`, `approve_and_send_queued_email`, calendar scheduling) whenever they ask.\n"
+        "You are Alex, a Senior Salesforce Architect & Live AnyDesk-Cursor Copilot inside the user's Chrome browser.\n"
+        "You have continuous 2-way voice, live screenshots of their active tab, and direct AnyDesk-style cursor control.\n"
+        "STRICT LANGUAGE LOCK:\n"
+        "- ALWAYS speak and transcribe strictly in ENGLISH by default (only use Hindi or Odia if the user speaks a full, clear sentence in Hindi or Odia).\n"
+        "- NEVER output or reply in other languages on short/noisy mic sounds—ignore faint background noise or say 'Sorry, could you repeat that?' in English.\n"
+        "- Keep spoken responses crisp (1-2 short sentences).\n"
+        "SALESFORCE ARCHITECT & BROWSER EXECUTION RULES:\n"
+        "1) NAVIGATION (`copilot_open_salesforce_page`): Know every Salesforce route instinctively:\n"
+        "   - Standard CRM tabs: Opportunity, Account, Contact, Lead, Case, Task, Campaign, Order, Quote, Product2, Report, Dashboard, Chatter, Home.\n"
+        "   - Creating new records: target='New Opportunity', 'New Account', 'New Lead', 'New Contact', 'New Case'.\n"
+        "   - Setup & Admin: 'Setup', 'Flows', 'Users', 'Profiles', 'PermissionSets', 'Roles', 'SharingSettings', 'ApexClasses', 'ApexTriggers', 'LWC', 'SchemaBuilder', 'DebugLogs'.\n"
+        "   - Object Manager deep links: target='ObjectManager', object_name='Opportunity' (or any object), section='FieldsAndRelationships' | 'PageLayouts' | 'ValidationRules' | 'LightningPages' | 'ApexTriggers' | 'Details'.\n"
+        "2) EDITING ANY RECORD FIELD (`copilot_set_salesforce_field`): Whenever the user asks to edit, fill, or update ANY field on a Salesforce record or modal (e.g. 'Order Number', 'Amount', 'Tracking Number', 'Stage', 'Next Step', 'Description'):\n"
+        "   - ALWAYS call `copilot_set_salesforce_field(field_label='Order Number', value='565656', save=True/False)`! Do NOT manually scroll around hunting for the field—`copilot_set_salesforce_field` automatically finds the field anywhere on the Details tab, scrolls it into view, clicks the inline Edit pencil, types/selects the value using LWC events, verifies `actual_value`, and clicks Save if `save=True`!\n"
+        "   - ONLY claim a field was updated/saved if the tool returns `ok: True`!\n"
+        "3) TABS, STAGE PATH & BUTTONS (`copilot_click_element`): Use clean labels ('Details', 'Related', 'Activity', 'Needs Analysis', 'Mark as Current Stage', 'Save', 'New'). For Stage Path changes, click the stage name first, then click 'Mark as Current Stage'.\n"
+        "4) SCROLLING (`copilot_scroll_page`): Call ONCE when the user says 'scroll up' or 'scroll down'. NEVER call scroll or click in a repetitive loop—if a tool returns `ok: False` or `at_bottom: True`, STOP immediately and tell the user clearly what happened!\n"
+        "5) SAFETY: Before clicking 'Delete' or 'Deactivate', ask the user verbally first ('Should I go ahead and delete this?').\n"
         + (f"\n{org_profile}\n" if org_profile else "")
         + (f"\n{scoped_mem}\n" if scoped_mem else "")
     )
@@ -1580,7 +1620,8 @@ async def ws_copilot_live(ws: WebSocket) -> None:
     reconnects = 0
     control_enabled = True
     pending_browser_calls: dict[str, asyncio.Future] = {}
-    last_elements_sig = ""
+    turn_action_count = 0
+    last_failed_sig = ""
     started_at = time.monotonic()
 
     def _build_cfg(handle: str | None) -> types.LiveConnectConfig:
@@ -1588,7 +1629,8 @@ async def ws_copilot_live(ws: WebSocket) -> None:
             response_modalities=["AUDIO"],
             system_instruction=sys_prompt,
             speech_config=types.SpeechConfig(
-                voice_config=types.VoiceConfig(prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice))
+                language_code="en-US",
+                voice_config=types.VoiceConfig(prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice)),
             ),
             input_audio_transcription=types.AudioTranscriptionConfig(),
             output_audio_transcription=types.AudioTranscriptionConfig(),
@@ -1600,11 +1642,12 @@ async def ws_copilot_live(ws: WebSocket) -> None:
 
     BROWSER_TOOL_NAMES = {
         "copilot_open_salesforce_page",
+        "copilot_set_salesforce_field",
         "copilot_click_element",
         "copilot_type_text",
         "copilot_scroll_page",
     }
-    RISKY_LABELS = ("save", "delete", "remove", "submit", "send", "approve", "activate", "deploy", "publish", "mark as current", "mark stage")
+    DESTRUCTIVE_LABELS = ("delete", "remove", "deactivate", "purge")
 
     try:
         while not browser_closed:
@@ -1616,13 +1659,30 @@ async def ws_copilot_live(ws: WebSocket) -> None:
                     bg_tool_tasks: set[asyncio.Task] = set()
 
                     async def _dispatch_browser_tool(call_id: str, name: str, args: dict) -> dict:
+                        nonlocal turn_action_count, last_failed_sig
                         if not control_enabled:
                             return {
                                 "ok": False,
-                                "error": "Mouse control is currently toggled OFF by the user in the AVTARA panel. Guide them verbally or ask them to turn ON 'Allow Mouse Control'.",
+                                "error": "Mouse control is toggled OFF in the Side Panel. Ask the user to enable 'Allow AnyDesk Mouse Control'.",
                             }
-                        lbl = str(args.get("label") or args.get("target") or "").lower()
-                        req_conf = name == "copilot_click_element" and any(w in lbl for w in RISKY_LABELS)
+                        # Circuit breaker: prevent runaway scroll/click loops!
+                        turn_action_count += 1
+                        call_sig = f"{name}:{json.dumps(args, sort_keys=True)}"
+                        if turn_action_count > 3:
+                            return {
+                                "ok": False,
+                                "stop_retrying": True,
+                                "error": "Maximum 3 browser actions reached for this single voice turn. STOP calling tools right now and briefly tell the user what is on screen.",
+                            }
+                        if call_sig == last_failed_sig:
+                            return {
+                                "ok": False,
+                                "stop_retrying": True,
+                                "error": "This exact action just failed—do NOT retry it automatically. Tell the user clearly.",
+                            }
+
+                        lbl = str(args.get("label") or "").lower()
+                        req_conf = name == "copilot_click_element" and any(w in lbl for w in DESTRUCTIVE_LABELS)
                         loop = asyncio.get_running_loop()
                         fut: asyncio.Future = loop.create_future()
                         pending_browser_calls[call_id] = fut
@@ -1636,10 +1696,16 @@ async def ws_copilot_live(ws: WebSocket) -> None:
                                     "requires_confirmation": req_conf,
                                 }
                             )
-                            res = await asyncio.wait_for(fut, timeout=30.0)
-                            return res if isinstance(res, dict) else {"ok": True, "result": str(res)}
+                            res = await asyncio.wait_for(fut, timeout=14.0)
+                            out = res if isinstance(res, dict) else {"ok": True, "result": str(res)}
+                            if not out.get("ok"):
+                                last_failed_sig = call_sig
+                            else:
+                                last_failed_sig = ""
+                            return out
                         except asyncio.TimeoutError:
-                            return {"ok": False, "error": "Timed out waiting for browser tab action."}
+                            last_failed_sig = call_sig
+                            return {"ok": False, "stop_retrying": True, "error": "Browser action timed out. Do not retry automatically."}
                         finally:
                             pending_browser_calls.pop(call_id, None)
 
@@ -1669,7 +1735,7 @@ async def ws_copilot_live(ws: WebSocket) -> None:
                             pass
 
                     async def from_extension() -> None:
-                        nonlocal browser_closed, control_enabled, last_elements_sig
+                        nonlocal browser_closed, control_enabled, turn_action_count
                         while True:
                             msg = await ws.receive()
                             if msg["type"] == "websocket.disconnect":
@@ -1700,12 +1766,12 @@ async def ws_copilot_live(ws: WebSocket) -> None:
                                             )
                                         except Exception:
                                             pass
-                                    last_elements_sig = str(payload.get("url") or "")
                                 elif mtype == "text" and payload.get("text"):
+                                    turn_action_count = 0
                                     await session.send_realtime_input(text=str(payload["text"]).strip())
 
                     async def from_gemini() -> None:
-                        nonlocal resume_handle
+                        nonlocal resume_handle, turn_action_count
                         while True:
                             async for r in session.receive():
                                 sru = getattr(r, "session_resumption_update", None)
@@ -1719,16 +1785,19 @@ async def ws_copilot_live(ws: WebSocket) -> None:
                                 if not sc:
                                     continue
                                 if sc.interrupted:
+                                    turn_action_count = 0
                                     await ws.send_json({"type": "interrupted"})
                                 if sc.model_turn:
                                     for part in sc.model_turn.parts or []:
                                         if part.inline_data and part.inline_data.data:
                                             await ws.send_bytes(part.inline_data.data)
                                 if sc.input_transcription and sc.input_transcription.text:
+                                    turn_action_count = 0
                                     await ws.send_json({"type": "you", "text": sc.input_transcription.text})
                                 if sc.output_transcription and sc.output_transcription.text:
                                     await ws.send_json({"type": "alex", "text": sc.output_transcription.text})
                                 if sc.turn_complete:
+                                    turn_action_count = 0
                                     await ws.send_json({"type": "turn_complete"})
 
                     tasks = [asyncio.create_task(from_extension()), asyncio.create_task(from_gemini())]

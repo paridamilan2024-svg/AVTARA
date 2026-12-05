@@ -251,7 +251,15 @@ async function handleBrowserAction(msg) {
     }
   }
 
-  appendBubble("msg-action", `Cursor -> ${tool.replace("copilot_", "")}: ${label}`);
+  let actionDesc = `${tool.replace("copilot_", "")}: ${label}`;
+  if (tool === "copilot_set_salesforce_field") {
+    actionDesc = `set_field: ${args?.field_label} = "${args?.value}"${args?.save ? " + Save" : ""}`;
+  } else if (tool === "copilot_scroll_page") {
+    actionDesc = `scroll_page: ${args?.direction || "down"}`;
+  } else if (tool === "copilot_open_salesforce_page") {
+    actionDesc = `open_salesforce: ${args?.target}${args?.object_name ? ` (${args.object_name})` : ""}`;
+  }
+  appendBubble("msg-action", `Cursor -> ${actionDesc}`);
   const res = await sendToActiveTab({
     type: "AVTARA_EXEC_ACTION",
     tool,
