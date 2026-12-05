@@ -125,33 +125,47 @@
     logEl.scrollTop = logEl.scrollHeight;
   }
 
-  let currentAudio = null;
+  let audioCtx = null;
+  let currentSource = null;
 
-  function speakText(text, audioB64, audioMime) {
+  async function speakText(text, audioB64, audioMime) {
     try {
-      if (currentAudio) {
-        currentAudio.pause();
-        currentAudio = null;
+      if (currentSource) {
+        try {
+          currentSource.stop();
+        } catch (_) {}
+        currentSource = null;
       }
       if (audioB64) {
-        const mime = audioMime || "audio/wav";
-        const audio = new Audio(`data:${mime};base64,${audioB64}`);
-        currentAudio = audio;
-        audio.play().catch(() => {
-          // Fallback to browser speech only if autoplay is blocked
-          if (window.speechSynthesis && text) {
-            window.speechSynthesis.cancel();
-            window.speechSynthesis.speak(new SpeechSynthesisUtterance(text));
-          }
-        });
-        return;
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (Ctx) {
+          if (!audioCtx) audioCtx = new Ctx();
+          if (audioCtx.state === "suspended") await audioCtx.resume();
+          const binStr = atob(audioB64);
+          const bytes = new Uint8Array(binStr.length);
+          for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+          const buf = await audioCtx.decodeAudioData(bytes.buffer.slice(0));
+          const src = audioCtx.createBufferSource();
+          src.buffer = buf;
+          src.connect(audioCtx.destination);
+          currentSource = src;
+          src.start(0);
+          return;
+        }
       }
       if (!window.speechSynthesis || !text) return;
       window.speechSynthesis.cancel();
       const u = new SpeechSynthesisUtterance(text);
       u.rate = 1.04;
       window.speechSynthesis.speak(u);
-    } catch (_) {}
+    } catch (_) {
+      if (window.speechSynthesis && text) {
+        try {
+          window.speechSynthesis.cancel();
+          window.speechSynthesis.speak(new SpeechSynthesisUtterance(text));
+        } catch (__) {}
+      }
+    }
   }
 
   function clearHighlight() {
@@ -161,19 +175,42 @@
     }
   }
 
+  // Track elements by avtara_id directly (works across Salesforce Lightning Shadow DOM!)
+  const elementMap = new Map();
+
+  function collectDeepInteractive(node, out) {
+    if (!node || out.length >= 90) return;
+    const selector = 'button, a, input, textarea, select, [role="button"], [role="link"], [role="menuitem"], [role="tab"]';
+    if (node.querySelectorAll) {
+      for (const el of node.querySelectorAll(selector)) {
+        if (root.contains(el)) continue;
+        out.push(el);
+        if (out.length >= 90) return;
+      }
+      for (const el of node.querySelectorAll("*")) {
+        if (el.shadowRoot && !root.contains(el)) {
+          collectDeepInteractive(el.shadowRoot, out);
+          if (out.length >= 90) return;
+        }
+      }
+    }
+  }
+
   function scanInteractiveElements() {
-    const nodes = document.querySelectorAll(
-      'button, a, input, textarea, select, [role="button"], [role="link"], [role="menuitem"], [role="tab"]'
-    );
+    elementMap.clear();
+    const rawNodes = [];
+    collectDeepInteractive(document, rawNodes);
+    const seen = new Set();
     const items = [];
     let idx = 0;
-    for (const el of nodes) {
-      if (root.contains(el)) continue;
+    for (const el of rawNodes) {
+      if (seen.has(el)) continue;
+      seen.add(el);
       const rect = el.getBoundingClientRect();
       if (rect.width < 6 || rect.height < 6) continue;
       if (rect.bottom < 0 || rect.top > window.innerHeight) continue;
       const aid = `av-${idx++}`;
-      el.setAttribute("data-avtara-id", aid);
+      elementMap.set(aid, el);
       const label = (
         el.innerText ||
         el.getAttribute("aria-label") ||
@@ -185,6 +222,7 @@
         .replace(/\s+/g, " ")
         .trim()
         .slice(0, 70);
+      if (!label && el.tagName.toLowerCase() !== "input" && el.tagName.toLowerCase() !== "textarea") continue;
       items.push({
         avtara_id: aid,
         tag: el.tagName.toLowerCase(),
@@ -225,18 +263,32 @@
 
   function callBackend(goal, currentMode, elements) {
     return new Promise((resolve) => {
-      chrome.runtime.sendMessage(
-        {
-          type: "AVTARA_ASSIST",
-          goal,
-          mode: currentMode,
-          page_url: window.location.href,
-          page_title: document.title,
-          elements,
-          history,
-        },
-        (resp) => resolve(resp || { ok: false, reply: "No response from extension background." })
-      );
+      try {
+        if (!chrome?.runtime?.id) {
+          resolve({ ok: false, reply: "Extension was reloaded — please refresh this browser tab (F5)." });
+          return;
+        }
+        chrome.runtime.sendMessage(
+          {
+            type: "AVTARA_ASSIST",
+            goal,
+            mode: currentMode,
+            page_url: window.location.href,
+            page_title: document.title,
+            elements,
+            history,
+          },
+          (resp) => {
+            if (chrome.runtime.lastError) {
+              resolve({ ok: false, reply: "Extension refreshed — please reload this tab (F5) and try again." });
+              return;
+            }
+            resolve(resp || { ok: false, reply: "No response from extension background." });
+          }
+        );
+      } catch (_) {
+        resolve({ ok: false, reply: "Extension was reloaded — please refresh this browser tab (F5)." });
+      }
     });
   }
 
@@ -279,9 +331,7 @@
             continue;
           }
 
-          const target = act.avtara_id
-            ? document.querySelector(`[data-avtara-id="${CSS.escape(act.avtara_id)}"]`)
-            : null;
+          const target = act.avtara_id ? elementMap.get(act.avtara_id) || null : null;
           if (!target) {
             appendMsg("alex", `Could not locate "${act.label || act.avtara_id}" on this tab.`);
             break;
