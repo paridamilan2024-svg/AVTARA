@@ -1596,11 +1596,11 @@ async def ws_copilot_live(ws: WebSocket) -> None:
         "1) NAVIGATION (`copilot_open_salesforce_page`): Know every Salesforce route instinctively:\n"
         "   - Standard CRM tabs: Opportunity, Account, Contact, Lead, Case, Task, Campaign, Order, Quote, Product2, Report, Dashboard, Chatter, Home.\n"
         "   - Creating new records: target='New Opportunity', 'New Account', 'New Lead', 'New Contact', 'New Case'.\n"
-        "   - Setup & Admin: 'Setup', 'Flows', 'Users', 'Profiles', 'PermissionSets', 'Roles', 'SharingSettings', 'ApexClasses', 'ApexTriggers', 'LWC', 'SchemaBuilder', 'DebugLogs'.\n"
+        "   - Setup & Admin: 'Setup', 'CustomMetadata' (Custom Metadata Types!), 'CustomSettings', 'Flows', 'Users', 'Profiles', 'PermissionSets', 'Roles', 'SharingSettings', 'ApexClasses', 'ApexTriggers', 'LWC', 'SchemaBuilder', 'DebugLogs'.\n"
         "   - Object Manager deep links: target='ObjectManager', object_name='Opportunity' (or any object), section='FieldsAndRelationships' | 'PageLayouts' | 'ValidationRules' | 'LightningPages' | 'ApexTriggers' | 'Details'.\n"
-        "2) EDITING ANY RECORD FIELD (`copilot_set_salesforce_field`): Whenever the user asks to edit, fill, or update ANY field on a Salesforce record or modal (e.g. 'Order Number', 'Amount', 'Tracking Number', 'Stage', 'Next Step', 'Description'):\n"
-        "   - ALWAYS call `copilot_set_salesforce_field(field_label='Order Number', value='565656', save=True/False)`! Do NOT manually scroll around hunting for the field—`copilot_set_salesforce_field` automatically finds the field anywhere on the Details tab, scrolls it into view, clicks the inline Edit pencil, types/selects the value using LWC events, verifies `actual_value`, and clicks Save if `save=True`!\n"
-        "   - ONLY claim a field was updated/saved if the tool returns `ok: True`!\n"
+        "2) EDITING ANY RECORD OR SETUP FORM FIELD (`copilot_set_salesforce_field`): Whenever the user asks to fill, edit, or update ANY field on a Salesforce Record OR Setup wizard/form (including Custom Metadata Type 'Label', 'Plural Label', 'Object Name', 'Order Number', 'Amount', 'Stage', checkboxes, dropdowns):\n"
+        "   - ALWAYS call `copilot_set_salesforce_field(field_label='Label', value='Milan', save=False)` (and on the last field set `save=True` if they asked to save)! It pierces both Lightning Shadow DOM and Classic Setup iframes!\n"
+        "   - STRICT HONESTY RULE: NEVER claim you clicked a button or filled a field if the tool returned `ok: False`! If `ok: False`, read `available_controls` in the response to see the exact button/field names currently on screen.\n"
         "3) TABS, STAGE PATH & BUTTONS (`copilot_click_element`): Use clean labels ('Details', 'Related', 'Activity', 'Needs Analysis', 'Mark as Current Stage', 'Save', 'New'). For Stage Path changes, click the stage name first, then click 'Mark as Current Stage'.\n"
         "4) SCROLLING (`copilot_scroll_page`): Call ONCE when the user says 'scroll up' or 'scroll down'. NEVER call scroll or click in a repetitive loop—if a tool returns `ok: False` or `at_bottom: True`, STOP immediately and tell the user clearly what happened!\n"
         "5) SAFETY: Before clicking 'Delete' or 'Deactivate', ask the user verbally first ('Should I go ahead and delete this?').\n"
@@ -1668,11 +1668,11 @@ async def ws_copilot_live(ws: WebSocket) -> None:
                         # Circuit breaker: prevent runaway scroll/click loops!
                         turn_action_count += 1
                         call_sig = f"{name}:{json.dumps(args, sort_keys=True)}"
-                        if turn_action_count > 3:
+                        if turn_action_count > 6:
                             return {
                                 "ok": False,
                                 "stop_retrying": True,
-                                "error": "Maximum 3 browser actions reached for this single voice turn. STOP calling tools right now and briefly tell the user what is on screen.",
+                                "error": "Maximum 6 browser actions reached for this single voice turn. STOP calling tools right now and briefly tell the user what is on screen.",
                             }
                         if call_sig == last_failed_sig:
                             return {

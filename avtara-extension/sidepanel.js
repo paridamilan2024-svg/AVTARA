@@ -162,27 +162,42 @@ async function getActiveTab() {
   return tabs[0] || null;
 }
 
-async function ensureContentScript(tabId) {
+async function ensureContentScript(tabId, allFrames = false) {
   try {
-    await chrome.tabs.sendMessage(tabId, { type: "AVTARA_PING" });
-    return true;
-  } catch (_) {
-    try {
-      await chrome.scripting.insertCSS({ target: { tabId }, files: ["content.css"] });
-      await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
+    if (!allFrames) {
+      await chrome.tabs.sendMessage(tabId, { type: "AVTARA_PING" }, { frameId: 0 });
       return true;
-    } catch (__) {
-      return false;
     }
+  } catch (_) {}
+  try {
+    await chrome.scripting.insertCSS({ target: { tabId, allFrames }, files: ["content.css"] });
+    await chrome.scripting.executeScript({ target: { tabId, allFrames }, files: ["content.js"] });
+    return true;
+  } catch (__) {
+    return false;
   }
 }
 
 async function sendToActiveTab(payload) {
   const tab = await getActiveTab();
   if (!tab?.id || !tab.url || tab.url.startsWith("chrome://")) return null;
-  await ensureContentScript(tab.id);
+  await ensureContentScript(tab.id, false);
   try {
-    return await chrome.tabs.sendMessage(tab.id, payload);
+    const topRes = await chrome.tabs.sendMessage(tab.id, payload, { frameId: 0 });
+    // If top frame couldn't find an element inside a cross-origin Setup/Visualforce iframe, run across all subframes!
+    if (
+      payload?.type === "AVTARA_EXEC_ACTION" &&
+      topRes &&
+      topRes.ok === false &&
+      (payload.tool === "copilot_click_element" || payload.tool === "copilot_set_salesforce_field" || payload.tool === "copilot_type_text")
+    ) {
+      try {
+        await ensureContentScript(tab.id, true);
+        const subRes = await chrome.tabs.sendMessage(tab.id, { ...payload, subframesOnly: true });
+        if (subRes && subRes.ok) return subRes;
+      } catch (_) {}
+    }
+    return topRes;
   } catch (_) {
     return null;
   }

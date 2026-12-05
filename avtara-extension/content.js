@@ -2,58 +2,65 @@
   if (window.__AVTARA_CONTENT_V2__) return;
   window.__AVTARA_CONTENT_V2__ = true;
 
-  // Floating AV launcher button
-  const fab = document.createElement("button");
-  fab.id = "avtara-fab";
-  fab.type = "button";
-  fab.title = "Open AVTARA Live Copilot Side Panel";
-  fab.textContent = "AV";
-  document.documentElement.appendChild(fab);
+  const IS_TOP_FRAME = window === window.top;
 
-  // Remote-control indicator pill
-  const banner = document.createElement("div");
-  banner.id = "avtara-remote-banner";
-  banner.innerHTML = `<span class="dot"></span><span>Alex Cursor Active — press <b>ESC</b> anytime to pause mouse</span>`;
-  document.documentElement.appendChild(banner);
-
-  // AnyDesk-style Alex Virtual Cursor
-  const cursor = document.createElement("div");
-  cursor.id = "avtara-anydesk-cursor";
-  cursor.innerHTML = `
-    <svg width="26" height="26" viewBox="0 0 24 24" fill="none">
-      <path d="M4 2L20 10.5L12.5 13L9.5 20.5L4 2Z" fill="#4F46E5" stroke="#FFFFFF" stroke-width="2" stroke-linejoin="round"/>
-    </svg>
-    <div class="avtara-cursor-tag">Alex</div>
-  `;
-  document.documentElement.appendChild(cursor);
-
+  let fab = null;
+  let banner = null;
+  let cursor = null;
   let highlightedEl = null;
 
-  fab.addEventListener("click", () => {
-    try {
-      chrome.runtime.sendMessage({ type: "AVTARA_OPEN_SIDEPANEL" });
-    } catch (_) {}
-  });
+  if (IS_TOP_FRAME) {
+    fab = document.createElement("button");
+    fab.id = "avtara-fab";
+    fab.type = "button";
+    fab.title = "Open AVTARA Live Copilot Side Panel";
+    fab.textContent = "AV";
+    document.documentElement.appendChild(fab);
 
-  window.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && cursor.classList.contains("visible")) {
-      cursor.classList.remove("visible");
-      banner.classList.remove("visible");
-      clearHighlight();
+    banner = document.createElement("div");
+    banner.id = "avtara-remote-banner";
+    banner.innerHTML = `<span class="dot"></span><span>Alex Cursor Active — press <b>ESC</b> anytime to pause mouse</span>`;
+    document.documentElement.appendChild(banner);
+
+    cursor = document.createElement("div");
+    cursor.id = "avtara-anydesk-cursor";
+    cursor.innerHTML = `
+      <svg width="26" height="26" viewBox="0 0 24 24" fill="none">
+        <path d="M4 2L20 10.5L12.5 13L9.5 20.5L4 2Z" fill="#4F46E5" stroke="#FFFFFF" stroke-width="2" stroke-linejoin="round"/>
+      </svg>
+      <div class="avtara-cursor-tag">Alex</div>
+    `;
+    document.documentElement.appendChild(cursor);
+
+    fab.addEventListener("click", () => {
       try {
-        chrome.runtime.sendMessage({ type: "AVTARA_ESC_STOP" });
+        chrome.runtime.sendMessage({ type: "AVTARA_OPEN_SIDEPANEL" });
       } catch (_) {}
-    }
-  });
+    });
+
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && cursor.classList.contains("visible")) {
+        cursor.classList.remove("visible");
+        banner.classList.remove("visible");
+        clearHighlight();
+        try {
+          chrome.runtime.sendMessage({ type: "AVTARA_ESC_STOP" });
+        } catch (_) {}
+      }
+    });
+  }
 
   function clearHighlight() {
     if (highlightedEl) {
-      highlightedEl.classList.remove("avtara-highlight-ring");
+      try {
+        highlightedEl.classList.remove("avtara-highlight-ring");
+      } catch (_) {}
       highlightedEl = null;
     }
   }
 
   function spawnRipple(x, y) {
+    if (!IS_TOP_FRAME) return;
     const r = document.createElement("div");
     r.className = "avtara-click-ripple";
     r.style.left = `${x}px`;
@@ -63,16 +70,45 @@
   }
 
   async function glideCursorTo(x, y) {
+    if (!IS_TOP_FRAME || !cursor || !banner) {
+      await new Promise((r) => setTimeout(r, 150));
+      return;
+    }
     cursor.classList.add("visible");
     banner.classList.add("visible");
     const clampedX = Math.max(8, Math.min(window.innerWidth - 24, Math.round(x)));
     const clampedY = Math.max(8, Math.min(window.innerHeight - 24, Math.round(y)));
     cursor.style.transform = `translate(${clampedX}px, ${clampedY}px)`;
-    await new Promise((r) => setTimeout(r, 520));
+    await new Promise((r) => setTimeout(r, 480));
     spawnRipple(clampedX, clampedY);
   }
 
-  // ── Deep Shadow DOM Utilities (Salesforce Lightning LWC Native & Synthetic) ──
+  // ── Deep Shadow DOM + Same-Origin Setup <iframe> Walker ──
+
+  const BUTTON_INPUT_TYPES = new Set(["button", "submit", "reset", "image"]);
+
+  function isButtonLikeInput(el) {
+    return el.tagName?.toLowerCase() === "input" && BUTTON_INPUT_TYPES.has((el.getAttribute("type") || "").toLowerCase());
+  }
+
+  function isFieldControl(el) {
+    if (!el || !el.tagName) return false;
+    const tag = el.tagName.toLowerCase();
+    const type = (el.getAttribute("type") || "").toLowerCase();
+    const role = (el.getAttribute("role") || "").toLowerCase();
+    if (tag === "input") return !BUTTON_INPUT_TYPES.has(type) && type !== "hidden";
+    if (
+      tag === "textarea" ||
+      tag === "select" ||
+      tag === "lightning-input" ||
+      tag === "lightning-textarea" ||
+      tag === "lightning-combobox" ||
+      role === "combobox"
+    ) {
+      return true;
+    }
+    return false;
+  }
 
   function isSubtreeHidden(el) {
     if (!el || el.nodeType !== 1) return false;
@@ -82,23 +118,27 @@
     if (typeof cls === "string" && (cls.includes("slds-hide") || cls.includes("windowViewMode-hidden"))) {
       return true;
     }
-    const cs = window.getComputedStyle(el);
+    const win = el.ownerDocument?.defaultView || window;
+    const cs = win.getComputedStyle(el);
     if (cs.display === "none") return true;
     return false;
   }
 
-  // NOTE: Intentionally does NOT reject elements off-screen (rect.top > innerHeight)
-  // so Alex can find ANY field/button on a long Salesforce Details form and scrollIntoView!
   function isElementRendered(el) {
     if (!el || el.nodeType !== 1) return false;
+    if ((el.getAttribute("type") || "").toLowerCase() === "hidden") return false;
     const rect = el.getBoundingClientRect();
     if (rect.width < 4 || rect.height < 4) return false;
-    const cs = window.getComputedStyle(el);
+    const win = el.ownerDocument?.defaultView || window;
+    const cs = win.getComputedStyle(el);
     if (cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity) === 0) return false;
     return true;
   }
 
-  function walkDeepNodes(node, predicate, out, maxCount = 2000) {
+  // Map each discovered element inside a same-origin iframe to its top-window (offsetX, offsetY)
+  let elementFrameOffsets = new WeakMap();
+
+  function walkDeepNodes(node, predicate, out, maxCount = 2400, offsetX = 0, offsetY = 0) {
     if (!node || out.length >= maxCount) return;
     const children = node.children || node.childNodes || [];
     for (const child of children) {
@@ -107,50 +147,100 @@
       if (isSubtreeHidden(child)) continue;
 
       if (predicate(child)) {
+        elementFrameOffsets.set(child, { x: offsetX, y: offsetY });
         out.push(child);
         if (out.length >= maxCount) return;
       }
+
+      // Pierce Salesforce LWC Shadow DOM (<force-aloha-page>, <lightning-input>, <lightning-tab-bar>, etc.)
       if (child.shadowRoot) {
-        walkDeepNodes(child.shadowRoot, predicate, out, maxCount);
+        walkDeepNodes(child.shadowRoot, predicate, out, maxCount, offsetX, offsetY);
         if (out.length >= maxCount) return;
       }
-      walkDeepNodes(child, predicate, out, maxCount);
+
+      // Pierce Salesforce Setup / Classic Aloha Same-Origin <iframe>s!
+      if (child.tagName === "IFRAME" && isElementRendered(child)) {
+        try {
+          const idoc = child.contentDocument;
+          if (idoc && (idoc.body || idoc.documentElement)) {
+            const irect = child.getBoundingClientRect();
+            walkDeepNodes(
+              idoc.body || idoc.documentElement,
+              predicate,
+              out,
+              maxCount,
+              offsetX + irect.left,
+              offsetY + irect.top
+            );
+            if (out.length >= maxCount) return;
+          }
+        } catch (_) {
+          // Cross-origin iframe — handled via all_frames fallback if needed
+        }
+      }
+
+      walkDeepNodes(child, predicate, out, maxCount, offsetX, offsetY);
       if (out.length >= maxCount) return;
     }
+  }
+
+  function getScreenCenter(el) {
+    const rect = el.getBoundingClientRect();
+    const off = elementFrameOffsets.get(el) || { x: 0, y: 0 };
+    return {
+      cx: Math.round(off.x + rect.left + rect.width / 2),
+      cy: Math.round(off.y + rect.top + rect.height / 2),
+      localX: Math.round(rect.left + rect.width / 2),
+      localY: Math.round(rect.top + rect.height / 2),
+    };
   }
 
   const INTERACTIVE_SEL =
     'button, a, input, textarea, select, [role="button"], [role="link"], [role="menuitem"], [role="tab"], [role="option"], [role="combobox"], .slds-path__link, .slds-tabs_default__link, .slds-tabs_scoped__link, lightning-button, lightning-input, lightning-textarea, lightning-combobox';
 
   function collectDeepInteractive(rootNode, out) {
-    walkDeepNodes(rootNode, (el) => el.matches && el.matches(INTERACTIVE_SEL), out, 1800);
+    walkDeepNodes(rootNode, (el) => el.matches && el.matches(INTERACTIVE_SEL), out, 2200, 0, 0);
   }
 
   function humanizeApiName(apiName) {
     return (apiName || "")
       .replace(/__c$/i, "")
+      .replace(/__mdt$/i, "")
       .replace(/([a-z])([A-Z])/g, "$1 $2")
       .replace(/_/g, " ")
       .trim();
   }
 
+  function cleanLabelString(s) {
+    return (s || "")
+      .replace(/^\*+|\*+$/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
   function getAssociatedLabelText(el) {
     try {
-      const rootNode = el.getRootNode && el.getRootNode();
+      const rootNode = (el.getRootNode && el.getRootNode()) || el.ownerDocument;
       if (el.id && rootNode && rootNode.querySelector) {
         const lbl = rootNode.querySelector(`label[for="${CSS.escape(el.id)}"]`);
-        if (lbl && lbl.textContent) return lbl.textContent.replace(/^\*|\*$/g, "").replace(/\s+/g, " ").trim();
+        if (lbl && lbl.textContent) return cleanLabelString(lbl.textContent);
       }
-      // Walk up inside ShadowRoot / LWC host for .slds-form-element__label or field-label
+      // Classic Salesforce Setup table layout: <td class="labelCol"><label>Label</label></td><td class="dataCol"><input></td>
+      const td = el.closest && el.closest("td.dataCol, td.data2Col");
+      if (td && td.previousElementSibling && td.previousElementSibling.matches("td.labelCol")) {
+        const txt = cleanLabelString(td.previousElementSibling.textContent);
+        if (txt) return txt;
+      }
+      // Lightning LWC parent host attributes / .slds-form-element__label
       let cur = el;
       for (let i = 0; i < 6 && cur; i++) {
         if (cur.getAttribute) {
           const fl = cur.getAttribute("field-label") || cur.getAttribute("label") || cur.getAttribute("data-label");
-          if (fl) return fl.trim();
+          if (fl) return cleanLabelString(fl);
         }
         if (cur.querySelector) {
           const sl = cur.querySelector(".slds-form-element__label, label");
-          if (sl && sl.textContent) return sl.textContent.replace(/^\*|\*$/g, "").replace(/\s+/g, " ").trim();
+          if (sl && sl.textContent) return cleanLabelString(sl.textContent);
         }
         cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
       }
@@ -159,9 +249,12 @@
   }
 
   function getElementLabel(el) {
-    const tag = el.tagName.toLowerCase();
-    const isField = tag === "input" || tag === "textarea" || tag === "select" || el.getAttribute("role") === "combobox";
-    if (isField) {
+    // Classic Salesforce Setup buttons: <input type="button" value="New Custom Metadata Type"> or <input type="submit" value=" Save ">
+    if (isButtonLikeInput(el)) {
+      return cleanLabelString(el.value || el.getAttribute("value") || el.getAttribute("title") || el.getAttribute("name") || "");
+    }
+    const type = (el.getAttribute("type") || "").toLowerCase();
+    if (isFieldControl(el) || type === "radio" || type === "checkbox") {
       const assoc = getAssociatedLabelText(el);
       if (assoc) return assoc;
     }
@@ -173,15 +266,15 @@
       el.innerText ||
       el.getAttribute("placeholder") ||
       el.textContent ||
-      humanizeApiName(el.getAttribute("name") || "") ||
+      humanizeApiName(el.getAttribute("name") || el.id || "") ||
       "";
-    return raw.replace(/\s+/g, " ").trim();
+    return cleanLabelString(raw);
   }
 
   function normTokens(s) {
     return (s || "")
       .toLowerCase()
-      .replace(/__c\b/g, " ")
+      .replace(/__(c|mdt)\b/g, " ")
       .replace(/([a-z])([A-Z])/g, "$1 $2")
       .replace(/\b(tab|button|stage|link|field|option|record)\b/g, " ")
       .replace(/[^a-z0-9]+/g, " ")
@@ -192,22 +285,23 @@
   }
 
   function scoreMatch(labelRaw, needleRaw) {
-    const lbl = (labelRaw || "").replace(/^\*|\*$/g, "").toLowerCase().trim();
-    const ndl = (needleRaw || "")
+    const lbl = cleanLabelString(labelRaw).toLowerCase();
+    const ndl = cleanLabelString(needleRaw)
       .toLowerCase()
       .replace(/\b(tab|button|stage|link|field)\b$/g, "")
       .trim();
     if (!lbl || !ndl) return 0;
-    if (lbl === ndl) return 130;
-    if (lbl === needleRaw.toLowerCase().trim()) return 130;
+    if (lbl === ndl) return 140;
+    if (lbl === cleanLabelString(needleRaw).toLowerCase()) return 140;
 
     const lToks = normTokens(lbl);
     const nToks = normTokens(ndl);
     if (lToks.length && nToks.length && lToks.join(" ") === nToks.join(" ")) {
-      return 120;
+      return 128;
     }
-    if (lbl.startsWith(ndl)) return 92;
-    if (lbl.includes(ndl)) return 80;
+    // IMPORTANT: Do NOT give high score to "Plural Label" when searching for "Label"!
+    if (lbl.startsWith(ndl)) return lToks.length === nToks.length ? 115 : 86;
+    if (lbl.includes(ndl)) return lToks.length <= nToks.length + 1 ? 82 : 68;
 
     if (nToks.length > 0) {
       let hits = 0;
@@ -215,20 +309,20 @@
         if (lToks.some((lt) => lt === nt || lt.startsWith(nt) || nt.startsWith(lt))) hits++;
       }
       const ratio = hits / nToks.length;
-      if (ratio >= 1 && lToks.length <= nToks.length + 2) return 96;
+      if (ratio >= 1 && lToks.length <= nToks.length + 2) return 95;
       if (ratio >= 0.75) return 70;
     }
     return 0;
   }
 
-  function listVisibleControlLabels(limit = 40) {
+  function listVisibleControlLabels(limit = 45) {
     const nodes = [];
     collectDeepInteractive(document.body || document.documentElement, nodes);
     const seen = new Set();
     const out = [];
     for (const el of nodes) {
       if (!isElementRendered(el)) continue;
-      const lbl = getElementLabel(el).slice(0, 50);
+      const lbl = getElementLabel(el).slice(0, 55);
       if (!lbl || seen.has(lbl)) continue;
       seen.add(lbl);
       out.push(lbl);
@@ -248,17 +342,12 @@
     for (const el of nodes) {
       if (!isElementRendered(el)) continue;
       const aid = `av-${idx++}`;
-      const tag = el.tagName.toLowerCase();
-      const role = (el.getAttribute("role") || "").toLowerCase();
-      const isInput =
-        tag === "input" ||
-        tag === "textarea" ||
-        tag === "select" ||
-        tag === "lightning-input" ||
-        tag === "lightning-textarea" ||
-        tag === "lightning-combobox" ||
-        role === "combobox";
+      const isInput = isFieldControl(el);
       if (wantInput && !isInput) continue;
+      if (!wantInput && isInput && (el.getAttribute("type") || "").toLowerCase() !== "radio" && (el.getAttribute("type") || "").toLowerCase() !== "checkbox") {
+        // When looking for a button/link/tab, skip text/number inputs unless no button matches
+        continue;
+      }
 
       if (avtaraId && aid === avtaraId) return el;
 
@@ -268,12 +357,12 @@
       let score = scoreMatch(lbl, targetLabel);
       if (score <= 0) continue;
 
+      const tag = el.tagName.toLowerCase();
+      const role = (el.getAttribute("role") || "").toLowerCase();
       if (role === "tab" || role === "option" || el.classList?.contains("slds-path__link")) score += 8;
-      if (tag === "button" || tag === "a") score += 4;
-      // Slightly prefer elements already in viewport when two labels are identical (e.g. sticky Save button)
-      const rect = el.getBoundingClientRect();
-      if (rect.top >= 0 && rect.bottom <= window.innerHeight) score += 3;
+      if (tag === "button" || tag === "a" || isButtonLikeInput(el)) score += 6;
 
+      const rect = el.getBoundingClientRect();
       const area = rect.width * rect.height;
       if (score > bestScore || (score === bestScore && area < bestArea)) {
         bestScore = score;
@@ -284,8 +373,8 @@
     return bestScore >= 65 ? best : null;
   }
 
-  function deepElementFromPoint(x, y) {
-    let el = document.elementFromPoint(x, y);
+  function deepElementFromPointInDoc(doc, x, y) {
+    let el = doc.elementFromPoint(x, y);
     let guard = 0;
     while (el && el.shadowRoot && typeof el.shadowRoot.elementFromPoint === "function" && guard++ < 15) {
       const inner = el.shadowRoot.elementFromPoint(x, y);
@@ -296,33 +385,34 @@
   }
 
   function dispatchRealisticClick(el) {
-    const rect = el.getBoundingClientRect();
-    const cx = Math.round(rect.left + rect.width / 2);
-    const cy = Math.round(rect.top + rect.height / 2);
-    const hit = deepElementFromPoint(cx, cy) || el;
+    const ownerDoc = el.ownerDocument || document;
+    const ownerWin = ownerDoc.defaultView || window;
+    const { localX, localY } = getScreenCenter(el);
+    const hit = deepElementFromPointInDoc(ownerDoc, localX, localY) || el;
+
     const opts = {
       bubbles: true,
       cancelable: true,
       composed: true,
-      clientX: cx,
-      clientY: cy,
-      screenX: cx,
-      screenY: cy,
+      clientX: localX,
+      clientY: localY,
+      screenX: localX,
+      screenY: localY,
       button: 0,
       buttons: 1,
-      view: window,
+      view: ownerWin,
     };
 
     for (const target of hit !== el ? [hit, el] : [el]) {
       try {
-        target.dispatchEvent(new PointerEvent("pointerover", opts));
-        target.dispatchEvent(new MouseEvent("mouseover", opts));
-        target.dispatchEvent(new PointerEvent("pointerdown", opts));
-        target.dispatchEvent(new MouseEvent("mousedown", opts));
+        target.dispatchEvent(new ownerWin.PointerEvent("pointerover", opts));
+        target.dispatchEvent(new ownerWin.MouseEvent("mouseover", opts));
+        target.dispatchEvent(new ownerWin.PointerEvent("pointerdown", opts));
+        target.dispatchEvent(new ownerWin.MouseEvent("mousedown", opts));
         if (typeof target.focus === "function") target.focus({ preventScroll: true });
-        target.dispatchEvent(new PointerEvent("pointerup", opts));
-        target.dispatchEvent(new MouseEvent("mouseup", opts));
-        target.dispatchEvent(new MouseEvent("click", opts));
+        target.dispatchEvent(new ownerWin.PointerEvent("pointerup", opts));
+        target.dispatchEvent(new ownerWin.MouseEvent("mouseup", opts));
+        target.dispatchEvent(new ownerWin.MouseEvent("click", opts));
       } catch (_) {}
     }
     if (typeof el.click === "function") {
@@ -333,21 +423,35 @@
   }
 
   async function centerAndClick(el) {
-    el.scrollIntoView({ behavior: "smooth", block: "center" });
-    await new Promise((r) => setTimeout(r, 260));
-    const rect = el.getBoundingClientRect();
+    try {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+    } catch (_) {}
+    await new Promise((r) => setTimeout(r, 240));
     clearHighlight();
     highlightedEl = el;
-    el.classList.add("avtara-highlight-ring");
-    await glideCursorTo(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    try {
+      el.classList.add("avtara-highlight-ring");
+    } catch (_) {}
+    const { cx, cy } = getScreenCenter(el);
+    await glideCursorTo(cx, cy);
     dispatchRealisticClick(el);
   }
 
-  // ── Smart Salesforce & Web Scroll (handles .oneWorkspace / modals / inner containers!) ──
+  // ── Smart Salesforce & Setup <iframe> Scroll ──
 
   function findBestScrollContainer() {
-    // 1) Walk ancestors from center-screen element (handles open modals & split views!)
-    let cur = deepElementFromPoint(Math.round(window.innerWidth * 0.5), Math.round(window.innerHeight * 0.55));
+    // 1) Check if there is a visible Setup Aloha iframe with scrollable content
+    const iframes = [];
+    walkDeepNodes(document.body || document.documentElement, (el) => el.tagName === "IFRAME" && isElementRendered(el), iframes, 20);
+    for (const ifr of iframes) {
+      try {
+        const sc = ifr.contentDocument?.scrollingElement || ifr.contentDocument?.documentElement;
+        if (sc && sc.scrollHeight > sc.clientHeight + 25) return sc;
+      } catch (_) {}
+    }
+
+    // 2) Walk ancestors from center-screen element
+    let cur = deepElementFromPointInDoc(document, Math.round(window.innerWidth * 0.5), Math.round(window.innerHeight * 0.55));
     while (cur && cur !== document.body && cur !== document.documentElement) {
       if (cur.scrollHeight > cur.clientHeight + 25) {
         const cs = window.getComputedStyle(cur);
@@ -358,7 +462,7 @@
       cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
     }
 
-    // 2) Check known Salesforce Lightning scroll containers
+    // 3) Known Salesforce Lightning scroll containers
     const sfSelectors = [
       ".slds-modal__content",
       ".oneWorkspace.active .scrollable",
@@ -368,13 +472,10 @@
       ".uiScroller",
     ];
     for (const sel of sfSelectors) {
-      const candidates = document.querySelectorAll(sel);
-      for (const c of candidates) {
+      for (const c of document.querySelectorAll(sel)) {
         if (isElementRendered(c) && c.scrollHeight > c.clientHeight + 25) {
           const cs = window.getComputedStyle(c);
-          if (cs.overflowY === "auto" || cs.overflowY === "scroll" || cs.overflowY === "overlay") {
-            return c;
-          }
+          if (cs.overflowY === "auto" || cs.overflowY === "scroll" || cs.overflowY === "overlay") return c;
         }
       }
     }
@@ -388,38 +489,33 @@
     await glideCursorTo(window.innerWidth * 0.52, window.innerHeight * 0.52);
 
     const scroller = findBestScrollContainer();
-    const beforeWin = window.scrollY;
-    const beforeEl = scroller ? scroller.scrollTop : 0;
+    const beforeEl = scroller ? scroller.scrollTop : window.scrollY;
 
-    if (scroller && scroller !== document.documentElement && scroller !== document.body) {
+    if (scroller && typeof scroller.scrollBy === "function") {
       scroller.scrollBy({ top: delta, behavior: "smooth" });
     } else {
       window.scrollBy({ top: delta, behavior: "smooth" });
     }
     await new Promise((r) => setTimeout(r, 420));
 
-    const moved = Math.round((scroller ? scroller.scrollTop - beforeEl : 0) || (window.scrollY - beforeWin));
-    // Fallback if smooth scroll didn't move window/element
-    if (moved === 0 && window.scrollY === beforeWin) {
-      window.scrollBy(0, delta);
-    }
-    const finalTop = scroller ? scroller.scrollTop : window.scrollY;
+    const afterEl = scroller ? scroller.scrollTop : window.scrollY;
+    const moved = Math.round(afterEl - beforeEl);
     const maxTop = scroller ? Math.max(0, scroller.scrollHeight - scroller.clientHeight) : 0;
     return {
       ok: true,
       direction: down ? "down" : "up",
       moved_px: moved,
-      at_top: finalTop <= 4,
-      at_bottom: maxTop > 0 && finalTop >= maxTop - 8,
+      at_top: afterEl <= 4,
+      at_bottom: maxTop > 0 && afterEl >= maxTop - 8,
     };
   }
 
-  // ── Salesforce Architect Navigation Router (CRM + New + Setup + Object Manager) ──
+  // ── Salesforce Architect Navigation Router ──
 
   function normalizeObjectApiName(raw) {
     const clean = (raw || "").trim();
     if (!clean) return "Opportunity";
-    if (clean.endsWith("__c")) return clean;
+    if (clean.endsWith("__c") || clean.endsWith("__mdt")) return clean;
     const map = {
       opportunities: "Opportunity",
       opportunity: "Opportunity",
@@ -461,14 +557,10 @@
     const section = (args.section || "Details").trim();
 
     let path = "";
-
-    // 1) "New <Object>" shortcut, e.g. "New Opportunity", "New Lead"
-    if (/^new\s+/i.test(rawTarget)) {
+    if (/^new\s+/i.test(rawTarget) && !/metadata/i.test(rawTarget)) {
       const obj = normalizeObjectApiName(rawTarget.replace(/^new\s+/i, ""));
       path = `/lightning/o/${obj}/new`;
-    }
-    // 2) Object Manager deep links
-    else if (low === "objectmanager" || objName) {
+    } else if (low === "objectmanager" || objName) {
       if (objName) {
         const secMap = {
           details: "Details/view",
@@ -485,9 +577,7 @@
       } else {
         path = "/lightning/setup/ObjectManager/home";
       }
-    }
-    // 3) Salesforce Setup & Admin / Developer pages
-    else {
+    } else {
       const routes = {
         opportunity: "/lightning/o/Opportunity/list?filterName=Recent",
         opportunities: "/lightning/o/Opportunity/list?filterName=Recent",
@@ -535,7 +625,9 @@
         roles: "/lightning/setup/Roles/home",
         sharingsettings: "/lightning/setup/SecuritySharing/home",
         companyinformation: "/lightning/setup/CompanyProfileInfo/home",
+        metadata: "/lightning/setup/CustomMetadata/home",
         custommetadata: "/lightning/setup/CustomMetadata/home",
+        custommetadatatypes: "/lightning/setup/CustomMetadata/home",
         customsettings: "/lightning/setup/CustomSettings/home",
         installedpackages: "/lightning/setup/ImportedPackage/home",
         deploymentstatus: "/lightning/setup/DeployStatus/home",
@@ -556,9 +648,12 @@
     return `${origin}${path}`;
   }
 
-  // ── Salesforce LWC Record Field Setter (Inline Edit + Input/Combobox + Verify + Save) ──
+  // ── Salesforce LWC & Classic Aloha Field Setter (Iframe-Aware!) ──
 
-  function writeLwcInputValue(inputEl, textVal) {
+  function writeFieldValueCrossFrame(inputEl, textVal) {
+    const ownerDoc = inputEl.ownerDocument || document;
+    const ownerWin = ownerDoc.defaultView || window;
+
     inputEl.focus();
     try {
       if (typeof inputEl.select === "function") inputEl.select();
@@ -567,59 +662,60 @@
       }
     } catch (_) {}
 
-    // 1) Native Chromium editing pipeline (triggers LWC synthetic/native @track reactivity!)
     let inserted = false;
     try {
-      inserted = document.execCommand("insertText", false, textVal);
+      inserted = ownerDoc.execCommand("insertText", false, textVal);
     } catch (_) {
       inserted = false;
     }
 
-    // 2) Fallback / enforce exact value via native prototype setter
     if (!inserted || inputEl.value !== textVal) {
       const proto =
         inputEl.tagName.toLowerCase() === "textarea"
-          ? window.HTMLTextAreaElement.prototype
-          : window.HTMLInputElement.prototype;
+          ? ownerWin.HTMLTextAreaElement.prototype
+          : ownerWin.HTMLInputElement.prototype;
       const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
       if (setter) setter.call(inputEl, textVal);
       else inputEl.value = textVal;
     }
 
-    // 3) Dispatch full LWC commit sequence (input -> change -> blur -> focusout)
     inputEl.dispatchEvent(
-      new InputEvent("input", { bubbles: true, cancelable: true, composed: true, inputType: "insertText", data: textVal })
+      new ownerWin.InputEvent("input", { bubbles: true, cancelable: true, composed: true, inputType: "insertText", data: textVal })
     );
-    inputEl.dispatchEvent(new Event("change", { bubbles: true, cancelable: true, composed: true }));
-    inputEl.dispatchEvent(new FocusEvent("blur", { bubbles: true, composed: true }));
-    inputEl.dispatchEvent(new FocusEvent("focusout", { bubbles: true, composed: true }));
+    inputEl.dispatchEvent(new ownerWin.Event("change", { bubbles: true, cancelable: true, composed: true }));
+    inputEl.dispatchEvent(new ownerWin.FocusEvent("blur", { bubbles: true, composed: true }));
+    inputEl.dispatchEvent(new ownerWin.FocusEvent("focusout", { bubbles: true, composed: true }));
   }
 
   function unwrapInnerFieldControl(candidate) {
     if (!candidate) return null;
+    const off = elementFrameOffsets.get(candidate) || { x: 0, y: 0 };
     const tag = candidate.tagName.toLowerCase();
-    if (tag === "input" || tag === "textarea" || tag === "select" || candidate.getAttribute("role") === "combobox") {
+    if ((tag === "input" && !isButtonLikeInput(candidate)) || tag === "textarea" || tag === "select" || candidate.getAttribute("role") === "combobox") {
       return candidate;
     }
     if (candidate.shadowRoot) {
-      const inner = candidate.shadowRoot.querySelector('input, textarea, select, button[role="combobox"], [role="combobox"]');
-      if (inner) return inner;
+      const inner = candidate.shadowRoot.querySelector('input:not([type="hidden"]), textarea, select, button[role="combobox"], [role="combobox"]');
+      if (inner) {
+        elementFrameOffsets.set(inner, off);
+        return inner;
+      }
     }
-    const lightInner = candidate.querySelector?.('input, textarea, select, button[role="combobox"], [role="combobox"]');
+    const lightInner = candidate.querySelector?.('input:not([type="hidden"]), textarea, select, button[role="combobox"], [role="combobox"]');
+    if (lightInner) elementFrameOffsets.set(lightInner, off);
     return lightInner || candidate;
   }
 
   async function setSalesforceField(fieldLabel, rawValue, shouldSave) {
     const val = String(rawValue ?? "");
 
-    // Step 1: Check if an editable input/combobox for this field is ALREADY mounted
+    // Step 1: Check if an editable input/select/combobox is ALREADY on screen (Lightning OR Setup iframe!)
     let fieldCtrl = unwrapInnerFieldControl(findBestElement("", fieldLabel, true));
 
-    // Step 2: If not in edit mode yet, click "Edit <fieldLabel>" inline pencil (or top "Edit" button)!
+    // Step 2: If on a read-only Lightning Record Detail page, click inline "Edit <fieldLabel>" pencil
     if (!fieldCtrl) {
       let editBtn = findBestElement("", `Edit ${fieldLabel}`, false);
       if (!editBtn) {
-        // Also search layout items matching field-label and grab their inline-edit button
         const layoutItems = [];
         walkDeepNodes(
           document.body || document.documentElement,
@@ -632,24 +728,23 @@
         );
         for (const item of layoutItems) {
           const btns = [];
-          collectDeepInteractive(item.shadowRoot || item, btns);
+          const off = elementFrameOffsets.get(item) || { x: 0, y: 0 };
+          walkDeepNodes(item.shadowRoot || item, (el) => el.matches && el.matches("button"), btns, 20, off.x, off.y);
           editBtn = btns.find((b) => /edit/i.test(getElementLabel(b)));
           if (editBtn) break;
         }
       }
-      if (!editBtn) {
-        editBtn = findBestElement("", "Edit", false);
-      }
+      if (!editBtn) editBtn = findBestElement("", "Edit", false);
+
       if (!editBtn) {
         return {
           ok: false,
-          error: `Could not find field '${fieldLabel}' or an Edit button on this page. Make sure the Details tab is open.`,
-          available_controls: listVisibleControlLabels(35),
+          error: `ACTION_FAILED: Field '${fieldLabel}' is not visible on this screen yet.`,
+          available_controls: listVisibleControlLabels(40),
         };
       }
 
       await centerAndClick(editBtn);
-      // Wait for Salesforce Lightning Record Edit Form to render the <lightning-input>
       for (let attempt = 0; attempt < 8; attempt++) {
         await new Promise((r) => setTimeout(r, 250));
         fieldCtrl = unwrapInnerFieldControl(findBestElement("", fieldLabel, true));
@@ -660,27 +755,48 @@
     if (!fieldCtrl) {
       return {
         ok: false,
-        error: `Opened edit mode, but could not find an input matching '${fieldLabel}'.`,
+        error: `ACTION_FAILED: Could not locate input for '${fieldLabel}'.`,
         available_controls: listVisibleControlLabels(40),
       };
     }
 
-    // Step 3: Fill Picklist (combobox), Checkbox, or Text/Number/Date Input!
     await centerAndClick(fieldCtrl);
+    const tag = fieldCtrl.tagName.toLowerCase();
     const role = (fieldCtrl.getAttribute("role") || "").toLowerCase();
     const inputType = (fieldCtrl.getAttribute("type") || "").toLowerCase();
-
     let verifiedValue = "";
 
-    if (role === "combobox" || fieldCtrl.tagName.toLowerCase() === "select") {
+    // Native HTML <select> (Classic Salesforce Setup pages!)
+    if (tag === "select") {
+      const opts = Array.from(fieldCtrl.options || []);
+      let bestOpt = null;
+      let bestSc = -1;
+      for (const o of opts) {
+        const sc = scoreMatch(o.text || o.value || "", val);
+        if (sc > bestSc) {
+          bestSc = sc;
+          bestOpt = o;
+        }
+      }
+      if (!bestOpt || bestSc < 60) {
+        return {
+          ok: false,
+          error: `ACTION_FAILED: Option '${val}' not found in '${fieldLabel}'.`,
+          available_options: opts.slice(0, 20).map((o) => o.text.trim()),
+        };
+      }
+      fieldCtrl.value = bestOpt.value;
+      const win = fieldCtrl.ownerDocument?.defaultView || window;
+      fieldCtrl.dispatchEvent(new win.Event("change", { bubbles: true, composed: true }));
+      verifiedValue = bestOpt.text.trim();
+    }
+    // Lightning <lightning-combobox> Picklist
+    else if (role === "combobox") {
       await new Promise((r) => setTimeout(r, 380));
       const options = [];
       walkDeepNodes(
         document.body || document.documentElement,
-        (el) =>
-          el.matches &&
-          el.matches('lightning-base-combobox-item, [role="option"]') &&
-          isElementRendered(el),
+        (el) => el.matches && el.matches('lightning-base-combobox-item, [role="option"]') && isElementRendered(el),
         options,
         200
       );
@@ -696,48 +812,52 @@
       if (!bestOpt || bestScore < 65) {
         return {
           ok: false,
-          error: `Opened '${fieldLabel}' picklist, but option '${val}' was not found.`,
+          error: `ACTION_FAILED: Option '${val}' not found in '${fieldLabel}' picklist.`,
           available_options: options.slice(0, 20).map((o) => getElementLabel(o)),
         };
       }
       await centerAndClick(bestOpt);
       await new Promise((r) => setTimeout(r, 250));
       verifiedValue = getElementLabel(bestOpt) || val;
-    } else if (inputType === "checkbox") {
-      const wantChecked = /^(true|yes|1|checked|on)$/i.test(val.trim());
+    }
+    // Checkbox / Radio
+    else if (inputType === "checkbox" || inputType === "radio") {
+      const wantChecked = !/^(false|no|0|unchecked|off)$/i.test(val.trim());
       if (Boolean(fieldCtrl.checked) !== wantChecked) {
         dispatchRealisticClick(fieldCtrl);
       }
       verifiedValue = String(Boolean(fieldCtrl.checked));
-    } else {
-      writeLwcInputValue(fieldCtrl, val);
-      await new Promise((r) => setTimeout(r, 200));
+    }
+    // Text / Number / Currency / Date / Textarea
+    else {
+      writeFieldValueCrossFrame(fieldCtrl, val);
+      await new Promise((r) => setTimeout(r, 180));
       verifiedValue = String(fieldCtrl.value ?? "");
       if (verifiedValue !== val) {
         return {
           ok: false,
-          error: `Tried typing '${val}' into '${fieldLabel}', but field value read back as '${verifiedValue}'.`,
+          error: `ACTION_FAILED: Tried setting '${fieldLabel}' to '${val}', but read back '${verifiedValue}'.`,
         };
       }
     }
 
-    // Step 4: Click Save if requested!
+    // Step 4: Save if requested (supports BOTH Lightning SaveEdit AND Classic Setup input[name="save"]!)
     let saved = false;
     if (shouldSave) {
       await new Promise((r) => setTimeout(r, 250));
-      // Prefer Salesforce's dedicated SaveEdit button in <records-form-footer>
       const saveCandidates = [];
       walkDeepNodes(
         document.body || document.documentElement,
         (el) =>
           el.matches &&
-          el.matches('button[name="SaveEdit"], lightning-button[data-target-selection-name*="SaveEdit"], button') &&
+          el.matches('button[name="SaveEdit"], input[name="save"], button, input[type="submit"], input[type="button"]') &&
           isElementRendered(el),
         saveCandidates,
-        400
+        500
       );
-      let saveBtn =
+      const saveBtn =
         saveCandidates.find((b) => b.getAttribute("name") === "SaveEdit") ||
+        saveCandidates.find((b) => b.getAttribute("name") === "save" && getElementLabel(b).toLowerCase() === "save") ||
         saveCandidates.find((b) => getElementLabel(b).toLowerCase() === "save") ||
         findBestElement("", "Save", false);
 
@@ -746,7 +866,7 @@
           ok: false,
           field_set: true,
           actual_value: verifiedValue,
-          error: `Set '${fieldLabel}' to '${verifiedValue}', but could not find the Save button.`,
+          error: `Set '${fieldLabel}' to '${verifiedValue}', but Save button was not found.`,
         };
       }
       await centerAndClick(saveBtn);
@@ -766,10 +886,11 @@
 
   async function execAction(tool, args) {
     if (tool === "copilot_open_salesforce_page") {
+      if (!IS_TOP_FRAME) return { ok: false, skip_frame: true };
       const launcher = findBestElement("", "App Launcher", false);
       if (launcher) {
-        const rect = launcher.getBoundingClientRect();
-        await glideCursorTo(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        const { cx, cy } = getScreenCenter(launcher);
+        await glideCursorTo(cx, cy);
       } else {
         await glideCursorTo(36, 68);
       }
@@ -783,6 +904,7 @@
     }
 
     if (tool === "copilot_scroll_page") {
+      if (!IS_TOP_FRAME) return { ok: false, skip_frame: true };
       return await smartScroll(args.direction);
     }
 
@@ -791,12 +913,12 @@
       if (!el) {
         return {
           ok: false,
-          error: `Could not find button/tab '${args.label || args.avtara_id}'.`,
+          error: `ACTION_FAILED: Button/tab '${args.label || args.avtara_id}' was NOT found on this screen.`,
           available_controls: listVisibleControlLabels(40),
         };
       }
       await centerAndClick(el);
-      await new Promise((r) => setTimeout(r, 380));
+      await new Promise((r) => setTimeout(r, 450));
       return {
         ok: true,
         clicked: getElementLabel(el) || args.label,
@@ -807,16 +929,21 @@
     if (tool === "copilot_type_text") {
       const el = unwrapInnerFieldControl(findBestElement(args.avtara_id, args.label, true));
       if (!el) {
-        return { ok: false, error: `Could not find input '${args.label || args.avtara_id}'.` };
+        return {
+          ok: false,
+          error: `ACTION_FAILED: Input '${args.label || args.avtara_id}' was NOT found on this screen.`,
+          available_controls: listVisibleControlLabels(40),
+        };
       }
       await centerAndClick(el);
       const val = String(args.text || "");
-      writeLwcInputValue(el, val);
+      writeFieldValueCrossFrame(el, val);
       if (args.press_enter) {
+        const ownerWin = el.ownerDocument?.defaultView || window;
         const kOpts = { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, composed: true };
-        el.dispatchEvent(new KeyboardEvent("keydown", kOpts));
-        el.dispatchEvent(new KeyboardEvent("keypress", kOpts));
-        el.dispatchEvent(new KeyboardEvent("keyup", kOpts));
+        el.dispatchEvent(new ownerWin.KeyboardEvent("keydown", kOpts));
+        el.dispatchEvent(new ownerWin.KeyboardEvent("keypress", kOpts));
+        el.dispatchEvent(new ownerWin.KeyboardEvent("keyup", kOpts));
       }
       return { ok: true, typed: val, actual_value: el.value, into: args.label };
     }
@@ -826,10 +953,12 @@
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg?.type === "AVTARA_PING") {
+      if (!IS_TOP_FRAME) return false;
       sendResponse({ ok: true });
       return false;
     }
     if (msg?.type === "AVTARA_SET_CURSOR_VISIBLE") {
+      if (!IS_TOP_FRAME || !cursor || !banner) return false;
       if (msg.visible) {
         cursor.classList.add("visible");
         banner.classList.add("visible");
@@ -842,8 +971,17 @@
       return false;
     }
     if (msg?.type === "AVTARA_EXEC_ACTION") {
+      if (msg.subframesOnly && IS_TOP_FRAME) return false;
+      if (!msg.subframesOnly && !IS_TOP_FRAME) return false;
       execAction(msg.tool, msg.args || {})
-        .then((res) => sendResponse(res))
+        .then((res) => {
+          if (msg.subframesOnly && !res?.ok) {
+            // Delay negative responses in subframes so whichever iframe HAS the control replies ok:true first!
+            setTimeout(() => sendResponse(res), 1200);
+          } else {
+            sendResponse(res);
+          }
+        })
         .catch((err) => sendResponse({ ok: false, error: String(err?.message || err) }));
       return true;
     }
