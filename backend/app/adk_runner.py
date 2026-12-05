@@ -795,8 +795,11 @@ async def _run_adk_chat_async(org_id: str, message: str, session_id: str) -> dic
     if api_key and not os.environ.get("GOOGLE_API_KEY"):
         os.environ["GOOGLE_API_KEY"] = api_key
 
-    primary = os.getenv("ADK_MODEL") or (ai_cfg.get("model") or "").strip() or "gemini-3.5-flash-lite"
-    raw_fb = os.getenv("ADK_FALLBACK_MODELS", "gemini-3.8-flash")
+    saved_model = (ai_cfg.get("model") or "").strip()
+    if saved_model.startswith(("gemini-2.0", "gemini-2.5", "gemini-1.5")):
+        saved_model = "gemini-3.5-flash"
+    primary = os.getenv("ADK_MODEL") or saved_model or "gemini-3.5-flash"
+    raw_fb = os.getenv("ADK_FALLBACK_MODELS", "gemini-3.5-flash-lite")
     fallbacks = [m.strip() for m in raw_fb.split(",") if m.strip() and m.strip() != primary]
     candidates = [primary, *fallbacks]
     attempts = [(m, d) for d in (0.8, 2.0) for m in candidates]

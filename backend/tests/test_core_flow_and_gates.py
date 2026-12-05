@@ -559,3 +559,53 @@ def test_scoped_memory_isolation_and_budget_hard_stop() -> None:
     )
     assert r.status_code == 402
 
+
+def test_calendar_cancel_never_resurrects_or_hijacks_new_slot(monkeypatch) -> None:
+    from app import calendar_service, store
+
+    client = TestClient(app)
+    org = client.post("/api/orgs", json={"name": "Calendar Fix Corp"}).json()["org"]["id"]
+
+    created_events: list[dict] = []
+
+    def _fake_insert(title, start_dt, end_dt, meet_url="", guests=None, org_id=""):
+        idx = len(created_events) + 1
+        ev_id = f"gcal_evt_{idx}"
+        link = f"https://meet.google.com/new-link-{idx}"
+        created_events.append({"id": ev_id, "title": title, "start": start_dt.isoformat(), "guests": guests})
+        return {
+            "gcal_auto_added": True,
+            "gcal_event_id": ev_id,
+            "html_link": f"https://calendar.google.com/event?eid={ev_id}",
+            "meet_url": link,
+            "attendees": guests or [],
+        }
+
+    monkeypatch.setattr(calendar_service, "_insert_google_calendar_event", _fake_insert)
+
+    # 1. Schedule meeting at 22:33
+    m1 = calendar_service.invite_guest(org, "paridamilan2024@gmail.com", "Meeting with Milan", "", "2026-12-05T22:33:00+05:30")
+    assert m1["meet_url"] == "https://meet.google.com/new-link-1"
+
+    # 2. Cancel it
+    c1 = calendar_service.cancel_meeting(org)
+    assert c1["ok"] is True
+    assert calendar_service._is_cancelled_event_key(org, event_id="gcal_evt_1") is True
+
+    # 3.Even if another meeting exists 7 mins away (e.g. 22:33 vs 22:40), invite_guest at 22:40 MUST create a brand-new event!
+    store.upsert_scheduled_meeting(
+        org,
+        "other_evt@google.com",
+        "Meeting with Milan",
+        "https://meet.google.com/old-2233-link",
+        "google_meet",
+        "2026-12-05T22:33:00+05:30",
+        "",
+        gcal_event_id="other_evt",
+    )
+    m2 = calendar_service.invite_guest(org, "paridamilan2020@gmail.com", "Meeting with Milan", "", "2026-12-05T22:40:00+05:30")
+    assert m2["meet_url"] == "https://meet.google.com/new-link-2"
+    assert m2["gcal_event_id"] == "gcal_evt_2"
+    assert len(created_events) == 2
+
+

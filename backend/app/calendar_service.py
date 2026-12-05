@@ -5,7 +5,9 @@ from datetime import datetime, timedelta, timezone
 import re
 import threading
 import time
+import urllib.error
 import urllib.request
+import uuid
 from zoneinfo import ZoneInfo
 
 from . import attendee_service, store
@@ -15,6 +17,45 @@ _MEET_RE = re.compile(
     re.I,
 )
 _poller_started = False
+_CANCELLED_EVENT_KEYS: set[str] = set()
+
+
+def _mark_cancelled_event_key(org_id: str, uid: str = "", event_id: str = "") -> None:
+    for raw in (uid, event_id, f"{event_id}@google.com" if event_id else ""):
+        k = (raw or "").strip()
+        if k:
+            _CANCELLED_EVENT_KEYS.add(f"{org_id}:{k}")
+    try:
+        from .org_intelligence import record_learned_lesson
+
+        token_str = (event_id or uid or "").strip()
+        if org_id and token_str:
+            record_learned_lesson(org_id, "cancelled_gcal_event", token_str[:120])
+    except Exception:
+        pass
+
+
+def _is_cancelled_event_key(org_id: str, uid: str = "", event_id: str = "") -> bool:
+    for raw in (uid, event_id, (uid or "").removesuffix("@google.com")):
+        k = (raw or "").strip()
+        if k and f"{org_id}:{k}" in _CANCELLED_EVENT_KEYS:
+            return True
+    try:
+        from .org_intelligence import list_learned_lessons
+
+        cancelled = {
+            str(r.get("rule_text") or "").strip()
+            for r in list_learned_lessons(org_id, limit=40)
+            if r.get("category") == "cancelled_gcal_event"
+        }
+        for raw in (uid, event_id, (uid or "").removesuffix("@google.com")):
+            k = (raw or "").strip()
+            if k and k in cancelled:
+                _CANCELLED_EVENT_KEYS.add(f"{org_id}:{k}")
+                return True
+    except Exception:
+        pass
+    return False
 
 
 def _detect_platform(url: str) -> str:
@@ -104,7 +145,7 @@ def _sync_gcal_api_events(org_id: str) -> int:
         return 0
     cal_id = os.getenv("GOOGLE_CALENDAR_ID", "primary").strip() or "primary"
     time_min = (datetime.now(timezone.utc) - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    qs = urlencode({"timeMin": time_min, "singleEvents": "true", "orderBy": "startTime", "maxResults": "25"})
+    qs = urlencode({"timeMin": time_min, "singleEvents": "true", "showDeleted": "true", "orderBy": "startTime", "maxResults": "35"})
     req = urllib.request.Request(
         f"https://www.googleapis.com/calendar/v3/calendars/{cal_id}/events?{qs}",
         headers={"Authorization": f"Bearer {token}"},
@@ -112,8 +153,17 @@ def _sync_gcal_api_events(org_id: str) -> int:
     with urllib.request.urlopen(req, timeout=15) as r:
         data = json.loads(r.read().decode("utf-8"))
     count = 0
+    existing_rows = store.list_scheduled_meetings(org_id, limit=60)
     for item in data.get("items") or []:
-        if item.get("status") == "cancelled":
+        gid = str(item.get("id") or "")
+        uid = str(item.get("iCalUID") or (f"{gid}@google.com" if gid else ""))
+        if item.get("status") == "cancelled" or _is_cancelled_event_key(org_id, uid=uid, event_id=gid):
+            for ex in existing_rows:
+                if (gid and ex.get("gcal_event_id") == gid) or (uid and ex.get("uid") == uid):
+                    try:
+                        store.delete_scheduled_meeting(org_id, int(ex["id"]))
+                    except Exception:
+                        pass
             continue
         start_raw = (item.get("start") or {}).get("dateTime") or ""
         end_raw = (item.get("end") or {}).get("dateTime") or ""
@@ -126,18 +176,16 @@ def _sync_gcal_api_events(org_id: str) -> int:
             json.dumps(item.get("conferenceData") or {}),
         ])
         urls = _MEET_RE.findall(blob)
-        if not urls:
-            continue
-        meet_url = urls[0].rstrip(".,;)\"'")
-        gid = str(item.get("id") or "")
-        uid = str(item.get("iCalUID") or (f"{gid}@google.com" if gid else f"gcal-{meet_url}"))
+        meet_url = urls[0].rstrip(".,;)\"'") if urls else ""
+        if not uid:
+            uid = f"gcal-{gid or meet_url}"
         title = str(item.get("summary") or "Scheduled Meeting").strip()
         store.upsert_scheduled_meeting(
             org_id,
             uid,
             title,
             meet_url,
-            _detect_platform(meet_url),
+            _detect_platform(meet_url) if meet_url else "google_meet",
             start_raw,
             end_raw,
             gcal_event_id=gid,
@@ -149,14 +197,16 @@ def _sync_gcal_api_events(org_id: str) -> int:
 def sync_org_calendar(org_id: str) -> dict:
     cfg = store.get_calendar_config(org_id)
     url = (cfg.get("ical_url") or "").strip()
-    api_synced = 0
-    try:
-        api_synced = _sync_gcal_api_events(org_id)
-    except Exception:
-        api_synced = 0
-    if not url:
-        if api_synced > 0:
+    has_oauth = bool(_get_org_gcal_access_token(org_id))
+    if has_oauth:
+        try:
+            api_synced = _sync_gcal_api_events(org_id)
+            # Do NOT run stale cached .ics sync when live OAuth API v3 succeeded—prevents deleted events from resurrecting!
             return {"ok": True, "synced": api_synced, "source": "google_calendar_api"}
+        except Exception as api_exc:
+            if not url:
+                return {"ok": False, "synced": 0, "error": str(api_exc)}
+    if not url:
         return {"ok": False, "synced": 0, "error": "No iCal URL or Google Calendar OAuth configured."}
     try:
         from .config import validate_public_url
@@ -165,15 +215,17 @@ def sync_org_calendar(org_id: str) -> dict:
         with urllib.request.urlopen(safe_url, timeout=15) as r:
             ics = r.read().decode("utf-8", errors="replace")
         events = parse_ics_events(ics)
+        imported = 0
         for ev in events:
             g_id = ev["uid"].split("@", 1)[0] if ev["uid"].endswith("@google.com") else ""
+            if _is_cancelled_event_key(org_id, uid=ev["uid"], event_id=g_id):
+                continue
             store.upsert_scheduled_meeting(
                 org_id, ev["uid"], ev["title"], ev["meet_url"], ev["platform"], ev["start_at"], ev["end_at"], gcal_event_id=g_id
             )
-        return {"ok": True, "synced": len(events) + api_synced, "gcal_api_synced": api_synced}
+            imported += 1
+        return {"ok": True, "synced": imported, "source": "ical"}
     except Exception as exc:
-        if api_synced > 0:
-            return {"ok": True, "synced": api_synced, "gcal_api_synced": api_synced, "ical_warning": str(exc)}
         return {"ok": False, "synced": 0, "error": str(exc)}
 
 
@@ -307,20 +359,24 @@ def _insert_google_calendar_event(
     if not token:
         return {"gcal_auto_added": False, "reason": "Set GOOGLE_CALENDAR_ACCESS_TOKEN or GOOGLE_SERVICE_ACCOUNT_JSON in .env.staging to auto-add to Google Calendar."}
 
+    tz_name = os.getenv("AVTARA_DEFAULT_TZ", "Asia/Kolkata").strip() or "Asia/Kolkata"
     event: dict = {
         "summary": title,
-        "start": {"dateTime": start_dt.isoformat()},
-        "end": {"dateTime": end_dt.isoformat()},
+        "start": {"dateTime": start_dt.isoformat(), "timeZone": tz_name},
+        "end": {"dateTime": end_dt.isoformat(), "timeZone": tz_name},
     }
     if meet_url:
         event["location"] = meet_url
         event["description"] = f"Meeting link: {meet_url}"
     else:
         event["conferenceData"] = {
-            "createRequest": {"requestId": f"avtara-{int(start_dt.timestamp())}"}
+            "createRequest": {
+                "requestId": f"avtara-{uuid.uuid4().hex[:12]}",
+                "conferenceSolutionKey": {"type": "hangoutsMeet"},
+            }
         }
     if guests:
-        event["attendees"] = [{"email": g} for g in guests if g]
+        event["attendees"] = [{"email": g.strip()} for g in guests if g and g.strip()]
 
     api_url = f"https://www.googleapis.com/calendar/v3/calendars/{cal_id}/events?sendUpdates=all&conferenceDataVersion=1"
     req = urllib.request.Request(
@@ -329,8 +385,12 @@ def _insert_google_calendar_event(
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=15) as r:
-        created = json.loads(r.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            created = json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as hexc:
+        err_body = hexc.read().decode("utf-8", errors="replace")[:300]
+        return {"gcal_auto_added": False, "reason": f"Google Calendar API error ({hexc.code}): {err_body}"}
     return {
         "gcal_auto_added": True,
         "gcal_event_id": created.get("id", ""),
@@ -678,6 +738,7 @@ def cancel_meeting(org_id: str, title_query: str = "", date_query: str = "") -> 
         except Exception:
             pass
 
+    _mark_cancelled_event_key(org_id, uid=str(target.get("uid") or ""), event_id=str(event_id or ""))
     store.delete_scheduled_meeting(org_id, int(target["id"]))
     return {
         "ok": True,
@@ -704,8 +765,12 @@ def invite_guest(org_id: str, email: str, title: str, meet_url: str, start_at: s
     clean_title = (title or "AVTARA Meeting").strip()
     clean_url = (meet_url or "").strip()
 
-    # Reuse & PATCH existing meeting in place ONLY if title AND start time (within 15 min) match
+    # Reuse & PATCH existing meeting in place ONLY if title AND exact same start minute (<= 60s) match AND event is active (not cancelled)!
     for m in store.list_scheduled_meetings(org_id, limit=25):
+        m_uid = str(m.get("uid") or "")
+        m_gid = str(m.get("gcal_event_id") or "") or (m_uid.split("@", 1)[0] if m_uid.endswith("@google.com") else "")
+        if _is_cancelled_event_key(org_id, uid=m_uid, event_id=m_gid):
+            continue
         m_title = (m.get("title") or "").strip()
         same_title = bool(clean_title and m_title and m_title.lower() == clean_title.lower())
         if not same_title:
@@ -714,10 +779,28 @@ def invite_guest(org_id: str, email: str, title: str, meet_url: str, start_at: s
             m_dt = datetime.fromisoformat(str(m.get("start_at") or "").strip())
             if m_dt.tzinfo is None:
                 m_dt = m_dt.replace(tzinfo=_default_tz())
-            same_slot = abs((m_dt.astimezone(timezone.utc) - dt_utc).total_seconds()) <= 900
+            same_slot = abs((m_dt.astimezone(timezone.utc) - dt_utc).total_seconds()) <= 60
         except Exception:
             same_slot = False
         if same_slot:
+            tok = _get_org_gcal_access_token(org_id)
+            if tok and m_gid and not m_gid.startswith("manual-"):
+                try:
+                    import json as _json
+
+                    cal_id = os.getenv("GOOGLE_CALENDAR_ID", "primary").strip() or "primary"
+                    chk_req = urllib.request.Request(
+                        f"https://www.googleapis.com/calendar/v3/calendars/{cal_id}/events/{m_gid}",
+                        headers={"Authorization": f"Bearer {tok}"},
+                    )
+                    with urllib.request.urlopen(chk_req, timeout=8) as cr:
+                        cevt = _json.loads(cr.read().decode("utf-8"))
+                    if cevt.get("status") == "cancelled":
+                        _mark_cancelled_event_key(org_id, uid=m_uid, event_id=m_gid)
+                        store.delete_scheduled_meeting(org_id, int(m["id"]))
+                        continue
+                except Exception:
+                    pass
             patched = add_guest_to_meeting(org_id, clean_email, title_query=m_title)
             if "google_calendar_invite_url" not in patched:
                 gcal_params = urlencode({
