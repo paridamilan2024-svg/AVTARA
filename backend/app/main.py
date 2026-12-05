@@ -3746,6 +3746,9 @@ def api_copilot_assist(
 
     try:
         import base64 as _b64
+        import re as _re
+        import struct as _struct
+        import urllib.request as _ureq
         from google import genai
         from google.genai import types
 
@@ -3760,7 +3763,7 @@ def api_copilot_assist(
 
         model_name = "gemini-3.5-flash"
         resp = client.models.generate_content(model=model_name, contents=parts)
-        raw_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", (resp.text or "{}").strip())
+        raw_text = _re.sub(r"^```(?:json)?\s*|\s*```$", "", (resp.text or "{}").strip())
         parsed = json.loads(raw_text)
         reply = str(parsed.get("reply") or "I've analyzed the page.").strip()
         action = parsed.get("action") if isinstance(parsed.get("action"), dict) else {}
@@ -3772,6 +3775,104 @@ def api_copilot_assist(
         risky_words = ("save", "delete", "remove", "submit", "send", "approve", "activate", "deploy", "publish")
         req_conf = bool(action.get("requires_confirmation")) or any(w in label.lower() for w in risky_words)
 
+        # Synthesize natural Gemini voice audio (replaces robotic browser speechSynthesis)
+        audio_b64 = ""
+        audio_mime = "audio/wav"
+        voice_name = (s.get("gemini_voice") or "Aoede").strip() or "Aoede"
+        if reply:
+            # 1) Try Gemini 3.8 Flash TTS via Interactions REST API (returns complete WAV base64)
+            try:
+                tts_body = json.dumps({
+                    "model": "gemini-3.8-flash-tts",
+                    "input": [{
+                        "type": "user_input",
+                        "content": [{
+                            "type": "text",
+                            "text": reply[:450],
+                            "annotations": [{
+                                "type": "speech_metadata",
+                                "style": "warm, natural, concise senior colleague",
+                            }],
+                        }],
+                    }],
+                    "response_format": {"type": "audio"},
+                    "generation_config": {"speech_config": [{"voice": voice_name}]},
+                }).encode("utf-8")
+                req = _ureq.Request(
+                    "https://generativelanguage.googleapis.com/v1beta/interactions",
+                    data=tts_body,
+                    headers={
+                        "Content-Type": "application/json",
+                        "x-goog-api-key": s["google_api_key"],
+                    },
+                    method="POST",
+                )
+                with _ureq.urlopen(req, timeout=12) as tr:
+                    tdata = json.loads(tr.read().decode("utf-8"))
+                for step in reversed(tdata.get("steps") or []):
+                    for blk in step.get("content") or []:
+                        if blk.get("type") == "audio" and blk.get("data"):
+                            audio_b64 = str(blk["data"])
+                            audio_mime = str(blk.get("mime_type") or "audio/wav")
+                            break
+                    if audio_b64:
+                        break
+                if not audio_b64:
+                    for blk in reversed(tdata.get("outputs") or []):
+                        if blk.get("type") == "audio" and blk.get("data"):
+                            audio_b64 = str(blk["data"])
+                            audio_mime = str(blk.get("mime_type") or "audio/wav")
+                            break
+            except Exception:
+                audio_b64 = ""
+
+            # 2) Fallback: Gemini 2.5 Flash Preview TTS via generate_content (PCM 24kHz -> WAV)
+            if not audio_b64:
+                try:
+                    tts_resp = client.models.generate_content(
+                        model="gemini-2.5-flash-preview-tts",
+                        contents=f"Say naturally as a helpful colleague: {reply[:450]}",
+                        config=types.GenerateContentConfig(
+                            response_modalities=["AUDIO"],
+                            speech_config=types.SpeechConfig(
+                                voice_config=types.VoiceConfig(
+                                    prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice_name)
+                                )
+                            ),
+                        ),
+                    )
+                    cand = (tts_resp.candidates or [None])[0]
+                    cparts = (cand.content.parts if cand and cand.content else []) or []
+                    for p in cparts:
+                        idata = getattr(p, "inline_data", None)
+                        if idata and getattr(idata, "data", None):
+                            pcm = idata.data
+                            if isinstance(pcm, str):
+                                pcm = _b64.b64decode(pcm)
+                            # Wrap 24kHz 16-bit mono PCM in a standard 44-byte RIFF WAV header
+                            sr, ch, bps = 24000, 1, 16
+                            hdr = _struct.pack(
+                                "<4sI4s4sIHHIIHH4sI",
+                                b"RIFF",
+                                36 + len(pcm),
+                                b"WAVE",
+                                b"fmt ",
+                                16,
+                                1,
+                                ch,
+                                sr,
+                                sr * ch * bps // 8,
+                                ch * bps // 8,
+                                bps,
+                                b"data",
+                                len(pcm),
+                            )
+                            audio_b64 = _b64.b64encode(hdr + pcm).decode("ascii")
+                            audio_mime = "audio/wav"
+                            break
+                except Exception:
+                    audio_b64 = ""
+
         record_cost_usage(
             ctx.org_id,
             category="copilot",
@@ -3782,6 +3883,8 @@ def api_copilot_assist(
             "ok": True,
             "mode": mode,
             "reply": reply,
+            "audio_b64": audio_b64,
+            "audio_mime": audio_mime,
             "action": {
                 "type": act_type,
                 "avtara_id": str(action.get("avtara_id") or ""),

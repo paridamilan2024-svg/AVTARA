@@ -125,8 +125,27 @@
     logEl.scrollTop = logEl.scrollHeight;
   }
 
-  function speakText(text) {
+  let currentAudio = null;
+
+  function speakText(text, audioB64, audioMime) {
     try {
+      if (currentAudio) {
+        currentAudio.pause();
+        currentAudio = null;
+      }
+      if (audioB64) {
+        const mime = audioMime || "audio/wav";
+        const audio = new Audio(`data:${mime};base64,${audioB64}`);
+        currentAudio = audio;
+        audio.play().catch(() => {
+          // Fallback to browser speech only if autoplay is blocked
+          if (window.speechSynthesis && text) {
+            window.speechSynthesis.cancel();
+            window.speechSynthesis.speak(new SpeechSynthesisUtterance(text));
+          }
+        });
+        return;
+      }
       if (!window.speechSynthesis || !text) return;
       window.speechSynthesis.cancel();
       const u = new SpeechSynthesisUtterance(text);
@@ -234,7 +253,7 @@
         const reply = res.reply || "Done.";
         appendMsg("alex", reply);
         history.push({ role: "alex", text: reply });
-        speakText(reply);
+        speakText(reply, res.audio_b64, res.audio_mime);
       } else {
         controlActive = true;
         stopRequested = false;
@@ -247,7 +266,7 @@
           const reply = res.reply || "Step analyzed.";
           appendMsg("alex", reply);
           history.push({ role: "alex", text: reply });
-          speakText(reply);
+          speakText(reply, res.audio_b64, res.audio_mime);
 
           const act = res.action || {};
           if (!res.ok || !act.type || act.type === "done" || act.type === "none") {
