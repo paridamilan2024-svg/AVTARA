@@ -35,6 +35,7 @@ _ADK_TOOLS_BASE = (
     adk_agent_mod.wf_get_plan,
     adk_agent_mod.wf_approve_plan,
     adk_agent_mod.wf_execute_or_resume_plan,
+    adk_agent_mod.excel_get_skill,
 )
 
 _RUNNERS: dict[tuple[str, str], Any] = {}
@@ -247,6 +248,7 @@ def build_org_email_agent(org_id: str, model_name: str | None = None) -> Any:
             adk_agent_mod.email_test_inbound_reply,
             adk_agent_mod.email_send_salesforce_report,
             adk_agent_mod.email_send_dashboard,
+            adk_agent_mod.excel_get_skill,
         )
     ]
     return Agent(

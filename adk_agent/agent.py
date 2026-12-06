@@ -688,6 +688,13 @@ def sf_get_official_skill(topic: str) -> dict:
     return get_salesforce_skill(topic)
 
 
+def excel_get_skill(topic: str) -> dict:
+    """Load a curated Excel & Spreadsheet playbook on demand for topics like 'formulas', 'visual style', 'workbook design', 'xlsx generation', 'cell formatting', 'formula debugging', 'pivot tables', 'what-if', 'write verify', 'power query', or 'google sheets'."""
+    from app.excel_skills_loader import get_excel_skill
+
+    return get_excel_skill(topic)
+
+
 sf_crm_agent = Agent(
     name="sf_crm_agent",
     model=_ADK_MODEL,
@@ -761,6 +768,7 @@ sf_analytics_agent = Agent(
     ),
     tools=[
         sf_get_official_skill,
+        excel_get_skill,
         sf_pipeline_summary,
         sf_open_tasks_summary,
         sf_search_records,

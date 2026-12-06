@@ -636,6 +636,15 @@ def test_sf_official_skills_loader_and_direct_live_sf_tools(monkeypatch) -> None
     assert sk5["skill"] == "experience-lwc-generate"
     assert len(sf_skills_loader.list_salesforce_skills()) == 27
 
+    # 1b. On-demand Excel & Spreadsheet skill loader (12 bundled playbooks)
+    from app import excel_skills_loader
+
+    assert len(excel_skills_loader.list_excel_skills()) == 12
+    assert excel_skills_loader.get_excel_skill("formula debugging")["skill"] == "excel-formula-debugging"
+    assert excel_skills_loader.get_excel_skill("pivot tables")["skill"] == "excel-pivot-tables"
+    assert excel_skills_loader.get_excel_skill("power query")["skill"] == "excel-power-query"
+    assert excel_skills_loader.get_excel_skill("cell formatting")["skill"] == "excel-cell-formatting"
+
     # 2. Direct live voice tools: list_salesforce_flows & run_salesforce_soql (read-only guard)
     client = TestClient(app)
     org = client.post("/api/orgs", json={"name": "SF Direct Tools Corp"}).json()["org"]["id"]
