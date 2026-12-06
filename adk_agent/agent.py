@@ -760,6 +760,7 @@ sf_analytics_agent = Agent(
         "STRICT HONESTY: Only report IDs, filters, numbers, or results actually returned by your Salesforce tools."
     ),
     tools=[
+        sf_get_official_skill,
         sf_pipeline_summary,
         sf_open_tasks_summary,
         sf_search_records,

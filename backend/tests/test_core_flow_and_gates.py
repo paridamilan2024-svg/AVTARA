@@ -623,6 +623,19 @@ def test_sf_official_skills_loader_and_direct_live_sf_tools(monkeypatch) -> None
     assert sk2["ok"] is True
     assert sk2["skill"] == "platform-apex-generate"
 
+    sk3 = sf_skills_loader.get_salesforce_skill("custom report type")
+    assert sk3["ok"] is True
+    assert sk3["skill"] == "platform-custom-report-type-generate"
+
+    sk4 = sf_skills_loader.get_salesforce_skill("sharing rules")
+    assert sk4["ok"] is True
+    assert sk4["skill"] == "platform-sharing-rules-generate"
+
+    sk5 = sf_skills_loader.get_salesforce_skill("lwc")
+    assert sk5["ok"] is True
+    assert sk5["skill"] == "experience-lwc-generate"
+    assert len(sf_skills_loader.list_salesforce_skills()) == 27
+
     # 2. Direct live voice tools: list_salesforce_flows & run_salesforce_soql (read-only guard)
     client = TestClient(app)
     org = client.post("/api/orgs", json={"name": "SF Direct Tools Corp"}).json()["org"]["id"]

@@ -23,6 +23,19 @@ _SKILL_CATALOG: list[tuple[str, str, tuple[str, ...]]] = [
     ("platform-soql-query", "Safe SOQL queries, relationship fields (Owner.Name), aggregates, date literals", ("soql", "query", "select", "relationship")),
     ("platform-report-generate", "Salesforce Reports, Report Types, groupings, and dashboard summaries", ("report", "dashboard", "analytics")),
     ("platform-permission-set-generate", "Permission Sets, object/field CRUD/FLS least-privilege security", ("permission", "permission set", "fls", "security", "access")),
+    ("platform-custom-report-type-generate", "Custom Report Types joining parent/child & custom objects (e.g. Case + Assignment History)", ("custom report type", "report type", "cross object report")),
+    ("platform-list-view-generate", "Salesforce List Views, filter criteria, columns, and queue/shared visibility", ("list view", "listview", "filtered view")),
+    ("platform-sharing-owd-configure", "Org-Wide Defaults (OWD) internal/external sharing model", ("owd", "org wide default", "org-wide default", "default sharing")),
+    ("platform-sharing-rules-generate", "Criteria-based and owner-based Sharing Rules across roles and public groups", ("sharing rule", "sharing rules", "criteria sharing", "record sharing")),
+    ("platform-flexipage-generate", "Lightning Record Pages, App Pages, and Home Pages (FlexiPage XML)", ("flexipage", "lightning page", "record page", "app page", "page layout")),
+    ("platform-custom-tab-generate", "Custom Object Tabs and Lightning navigation tabs", ("custom tab", "object tab", "navigation tab")),
+    ("platform-custom-application-generate", "Lightning Apps, navigation items, utility bar, and app-level profile assignment", ("custom app", "lightning app", "custom application")),
+    ("platform-metadata-discovery-get", "Discover existing org metadata before creating duplicates", ("discover metadata", "metadata discovery", "existing metadata", "what exists")),
+    ("platform-data-and-tooling-api-context-get", "Standard object & Tooling API schema reference for REST/Tooling queries", ("tooling api", "tooling schema", "api context", "standard object schema")),
+    ("platform-metadata-deploy", "Safe metadata deployment, checkOnly validation, and quick-deploy verification", ("deploy", "metadata deploy", "checkonly", "validate deploy", "deployment")),
+    ("platform-destructive-deploy", "Safe destructive changes, dependency checks, and rollback procedures", ("destructive", "rollback", "delete metadata", "remove metadata")),
+    ("platform-data-manage", "Sandbox test data creation, bulk seeding, updates, and cleanup", ("test data", "seed data", "data manage", "bulk data", "sample records")),
+    ("experience-lwc-generate", "Lightning Web Components (LWC) HTML/JS/CSS/meta.xml best practices and wire adapters", ("lwc", "lightning web component", "web component")),
 ]
 
 
