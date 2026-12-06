@@ -681,6 +681,13 @@ _ADK_MODEL = Gemini(
     ),
 )
 
+def sf_get_official_skill(topic: str) -> dict:
+    """Load the official Salesforce engineering playbook (forcedotcom/sf-skills) on demand for a topic like 'flow', 'round robin', 'queue', 'apex', 'apex test', 'custom metadata', 'validation rule', 'soql', 'permission set', or 'report'."""
+    from app.sf_skills_loader import get_salesforce_skill
+
+    return get_salesforce_skill(topic)
+
+
 sf_crm_agent = Agent(
     name="sf_crm_agent",
     model=_ADK_MODEL,
@@ -688,9 +695,10 @@ sf_crm_agent = Agent(
     instruction=(
         "You are AVTARA's Salesforce CRM specialist. Use your tools to query Salesforce records, create Leads, "
         "update Opportunity stages, and log meeting summaries as Salesforce Tasks. "
+        "Call sf_get_official_skill('soql') if you need complex SOQL relationship or aggregate syntax. "
         "STRICT HONESTY: If a tool returns connected=False or ok=False, report the exact error and tell the user to connect Salesforce first."
     ),
-    tools=[sf_search_records, sf_create_lead, sf_create_opportunity, sf_update_opportunity_stage, sf_log_meeting_task],
+    tools=[sf_get_official_skill, sf_search_records, sf_create_lead, sf_create_opportunity, sf_update_opportunity_stage, sf_log_meeting_task],
 )
 
 sf_admin_agent = Agent(
@@ -698,8 +706,11 @@ sf_admin_agent = Agent(
     model=_ADK_MODEL,
     description="Salesforce Admin & Automation specialist for Record-Triggered Flows, checking connection status, listing objects, and describing fields.",
     instruction=(
-        "You are AVTARA's Salesforce Admin & Automation specialist. For Flows: "
-        "FIRST call sf_list_flows to check existing Flows; if updating an existing Flow, ALWAYS reuse its EXACT existing ApiName as flow_api_name "
+        "You are AVTARA's Salesforce Admin & Automation specialist. "
+        "OFFICIAL PLAYBOOKS: Before designing or building complex Record-Triggered Flows, Omni-Channel/Round-Robin Case Routing Queues, "
+        "Custom Objects/Fields, Custom Metadata Types, Validation Rules, or Permission Sets, call sf_get_official_skill(topic) on demand "
+        "to apply Salesforce's official engineering standards (fault paths, recursion guards, exact field verification). "
+        "For Flows: FIRST call sf_list_flows to check existing Flows; if updating an existing Flow, ALWAYS reuse its EXACT existing ApiName as flow_api_name "
         "(NEVER invent a new name like _v2 or _New) so it deploys & activates the latest version inside the SAME Flow! "
         "Use sf_create_record_triggered_flow for simple Before-Save field updates, sf_create_after_save_task_flow for After-Save Task creation on criteria, sf_create_email_flow for After-Save email Flows, "
         "sf_create_scheduled_followup_flow for multi-day Scheduled Paths, OR sf_create_flow_advanced (and sf_get_flow_metadata) "
@@ -712,6 +723,7 @@ sf_admin_agent = Agent(
         "Only claim a Flow or change exists if the tool returned ok=True; if a tool returns an error, report the exact Salesforce error."
     ),
     tools=[
+        sf_get_official_skill,
         sf_get_connection_status,
         sf_list_objects,
         sf_describe_object,
@@ -768,12 +780,14 @@ sf_developer_agent = Agent(
     description="Salesforce Developer specialist for writing & updating Apex classes, Triggers (One-Trigger-Per-Object), LWC bundles, Tooling API queries, Debug Logs, and Anonymous Apex.",
     instruction=(
         "You are AVTARA's Salesforce Developer specialist. Follow Salesforce BEST PRACTICES (One Trigger Per Object + Trigger Handler pattern): "
+        "0) For complex Apex classes, triggers, unit tests, or debug log analysis, call sf_get_official_skill(topic) on demand to apply Salesforce's official standards (bulkification, WITH USER_MODE, recursion guards, >=85% test coverage). "
         "1) Before creating any ApexTrigger, ALWAYS call sf_list_apex_code(kind='ApexTrigger') first! "
         "2) If a trigger ALREADY exists on that object (e.g. Lead), DO NOT create a second trigger—read it with sf_read_apex_source and ask the user if they want you to update/extend the existing trigger & handler via sf_update_apex_code. "
         "3) For simple same-record field updates where the user didn't ask for Apex, remind them Flow is preferred (delegate to sf_admin_agent). "
         "STRICT HONESTY: Only report code, logs, or deployment results actually returned by your tools."
     ),
     tools=[
+        sf_get_official_skill,
         sf_tooling_query,
         sf_list_apex_code,
         sf_read_apex_source,

@@ -96,7 +96,7 @@ _LIVE_VAD_CONFIG = types.RealtimeInputConfig(
     automatic_activity_detection=types.AutomaticActivityDetection(
         start_of_speech_sensitivity=types.StartSensitivity.START_SENSITIVITY_HIGH,
         end_of_speech_sensitivity=types.EndSensitivity.END_SENSITIVITY_LOW,
-        silence_duration_ms=900,
+        silence_duration_ms=1250,
         prefix_padding_ms=150,
     )
 )
@@ -303,12 +303,89 @@ _LIVE_CALENDAR_TOOLS = [
                     required=["approval_id", "approved"],
                 ),
             ),
+            types.FunctionDeclaration(
+                name="list_salesforce_flows",
+                description=(
+                    "Fast direct 1-hop read-only check of Flows in the connected Salesforce org (0 extra LLM calls, never hits rate limits!). "
+                    "ALWAYS call this whenever asked 'Have you created the flow?', 'Are you created the flow?', 'Check if the flow exists', "
+                    "or 'What flows are active?' — report the real live Flow ApiNames, Labels, TriggerTypes, and IsActive status."
+                ),
+                parameters=types.Schema(
+                    type="OBJECT",
+                    properties={
+                        "search_term": types.Schema(type="STRING", description="Optional substring to filter Flow ApiName or Label, e.g. 'Case' or 'Routing'"),
+                    },
+                ),
+            ),
+            types.FunctionDeclaration(
+                name="run_salesforce_soql",
+                description=(
+                    "Fast direct 1-hop read-only SOQL SELECT query against the connected Salesforce org (0 extra LLM calls, immune to 429 rate limits!). "
+                    "Use this whenever asked to run a specific SELECT query, check Owner.Name, check Queue/Group records, check Assignment History, "
+                    "or verify whether a test record was created/routed."
+                ),
+                parameters=types.Schema(
+                    type="OBJECT",
+                    properties={
+                        "soql": types.Schema(type="STRING", description="Read-only SOQL SELECT query, e.g. SELECT Id, CaseNumber, Priority, Owner.Name FROM Case ORDER BY CreatedDate DESC LIMIT 5"),
+                    },
+                    required=["soql"],
+                ),
+            ),
         ]
     )
 ]
 
 
 def _execute_live_tool(org_id: str, name: str, args: dict, actor: str = "system", role: str = "owner") -> dict:
+    if name == "list_salesforce_flows":
+        from . import salesforce_service
+
+        if not salesforce_service.get_salesforce_status(org_id).get("connected"):
+            return {"ok": False, "connected": False, "error": "Salesforce is not connected for this workspace."}
+        res = salesforce_service.sf_list_flows(org_id)
+        if not res.get("ok"):
+            return {"ok": False, "error": str(res.get("error") or "Could not list Salesforce flows.")}
+        recs = (res.get("data") or {}).get("records") or []
+        q = str((args or {}).get("search_term") or "").strip().lower()
+        if q:
+            filtered = [
+                r for r in recs
+                if q in str(r.get("ApiName") or "").lower() or q in str(r.get("Label") or "").lower()
+            ]
+        else:
+            filtered = recs
+        summary = [
+            {
+                "ApiName": r.get("ApiName"),
+                "Label": r.get("Label"),
+                "TriggerType": r.get("TriggerType"),
+                "IsActive": r.get("IsActive"),
+                "ProcessType": r.get("ProcessType"),
+            }
+            for r in filtered[:25]
+        ]
+        return {
+            "ok": True,
+            "total_flows_in_org": len(recs),
+            "matched_count": len(filtered),
+            "flows": summary,
+        }
+
+    if name == "run_salesforce_soql":
+        from . import salesforce_service
+
+        soql = str((args or {}).get("soql") or "").strip()
+        if not soql or not soql.upper().startswith("SELECT "):
+            return {"ok": False, "error": "Only read-only SELECT SOQL queries are allowed in run_salesforce_soql."}
+        if not salesforce_service.get_salesforce_status(org_id).get("connected"):
+            return {"ok": False, "connected": False, "error": "Salesforce is not connected for this workspace."}
+        res = salesforce_service.sf_search_records(org_id, soql)
+        if not res.get("ok"):
+            return {"ok": False, "soql": soql, "error": str(res.get("error") or "SOQL query failed.")}
+        recs = (res.get("data") or {}).get("records") or []
+        return {"ok": True, "soql": soql, "totalSize": (res.get("data") or {}).get("totalSize", len(recs)), "records": recs[:15]}
+
     if name == "draft_and_queue_email":
         from .enterprise_connectors import propose_enterprise_write
         from .tool_contracts import normalize_spoken_email
@@ -855,7 +932,8 @@ async def ws_live_voice(ws: WebSocket) -> None:
             response_modalities=["AUDIO"],
             system_instruction=sys_prompt,
             speech_config=types.SpeechConfig(
-                voice_config=types.VoiceConfig(prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice))
+                language_code="en-US",
+                voice_config=types.VoiceConfig(prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice)),
             ),
             input_audio_transcription=types.AudioTranscriptionConfig(),
             output_audio_transcription=types.AudioTranscriptionConfig(),
@@ -1120,9 +1198,13 @@ async def ws_attendee_audio(ws: WebSocket) -> None:
             "You can hear participants and see the shared screen inside the meeting.\n"
             "Stay quiet if everyone is silent. Observe the conversation and respond naturally and concisely whenever someone speaks to you, greets you, asks a question, addresses you ('Alex'), or needs help on their shared screen.\n"
             "FULL TASK EXECUTION: You HAVE full permission to execute Salesforce (Admin, Custom Objects/Fields, Records, Flows, Apex, LWC, Reports, Dashboards), Calendar, Email, or Enterprise tasks when explicitly requested! "
-            "DISCUSS VS EXECUTE RULE: If someone is asking 'how?', 'suggest me', or brainstorming architecture/design, ONLY explain and advise—do NOT call `run_avtara_task`! ONLY call `run_avtara_task(task=...)` when a participant explicitly commands you to create, update, build, or execute a task (or says 'yes, go ahead and create it'). Once `run_avtara_task` returns, concisely tell them out loud exactly what you completed (or any real error returned).\n"
+            "FAST LIVE VERIFICATION & EVIDENCE-FIRST RULE:\n"
+            "- For read-only Salesforce checks (checking Flows, running a specific SELECT SOQL query, checking Case Owner.Name, Queues, or Assignment History), ALWAYS use your fast direct tools `list_salesforce_flows` and `run_salesforce_soql` (instead of `run_avtara_task`) so you reply in ~1 second with real live evidence and zero rate limits!\n"
+            "- When discussing a Salesforce architecture or automation requirement, be CONCRETE on turn 1: name exact sObjects, exact API field names (e.g. Case.Priority, Case.Origin, Case.OwnerId, BusinessHours), proactively verify what exists in the org with `list_salesforce_flows` / `run_salesforce_soql`, and honestly report any missing objects or flows.\n"
+            "- INDIAN ENGLISH & FLOW CHECK RULE: If a participant asks 'Have you created the flow?', 'Are you created the flow?', or 'Check if you created it', they are asking whether YOU (Alex) created it—NEVER say 'You mentioned you created it'! Immediately call `list_salesforce_flows` to check live Salesforce and state clearly what active/inactive flows exist (or confirm honestly that no matching flow exists yet and ask if they want you to create it).\n"
+            "DISCUSS VS EXECUTE RULE: If someone is asking 'how?', 'suggest me', or brainstorming architecture/design, ONLY explain and advise (you may run read-only `list_salesforce_flows` / `run_salesforce_soql` for evidence)—do NOT call mutating `run_avtara_task`! ONLY call `run_avtara_task(task=...)` when a participant explicitly commands you to create, update, build, or execute a write task. Once it returns, concisely tell them out loud exactly what you completed (or any real error returned).\n"
             "CONVERSATION RECALL RULE: Never confuse earlier session notes below with what happened in THIS live call.\n"
-            "- LANGUAGE RULE: Always reply in English by default (or Hindi / Odia if the speaker uses Hindi or Odia). "
+            "- STRICT LANGUAGE RULE: Always speak strictly in English by default (never slip foreign words like 'completamente' into English sentences; only switch to Hindi or Odia if the speaker speaks a full clear sentence in Hindi or Odia). "
             "Understand Indian-accented English naturally, ignore faint background noise, and NEVER say 'I don't know your language'. If a sentence is unclear, politely ask them to repeat.\n"
             f"\n{_participants_context(org_id)}\n"
             f"{_HUMAN_CONVERSATION_RULES}"
@@ -1137,7 +1219,8 @@ async def ws_attendee_audio(ws: WebSocket) -> None:
         response_modalities=["AUDIO"],
         system_instruction=sys_prompt,
         speech_config=types.SpeechConfig(
-            voice_config=types.VoiceConfig(prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice))
+            language_code="en-US",
+            voice_config=types.VoiceConfig(prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice)),
         ),
         input_audio_transcription=types.AudioTranscriptionConfig(),
         output_audio_transcription=types.AudioTranscriptionConfig(),

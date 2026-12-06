@@ -609,3 +609,53 @@ def test_calendar_cancel_never_resurrects_or_hijacks_new_slot(monkeypatch) -> No
     assert len(created_events) == 2
 
 
+def test_sf_official_skills_loader_and_direct_live_sf_tools(monkeypatch) -> None:
+    from app import salesforce_service, sf_skills_loader
+    from app.voice_gemini import _execute_live_tool
+
+    # 1. On-demand official Salesforce skill loader
+    sk1 = sf_skills_loader.get_salesforce_skill("round robin case routing")
+    assert sk1["ok"] is True
+    assert sk1["skill"] == "service-omni-routing-flow-deploy"
+    assert len(sk1["playbook"]) > 100
+
+    sk2 = sf_skills_loader.get_salesforce_skill("apex trigger")
+    assert sk2["ok"] is True
+    assert sk2["skill"] == "platform-apex-generate"
+
+    # 2. Direct live voice tools: list_salesforce_flows & run_salesforce_soql (read-only guard)
+    client = TestClient(app)
+    org = client.post("/api/orgs", json={"name": "SF Direct Tools Corp"}).json()["org"]["id"]
+    monkeypatch.setattr(salesforce_service, "get_salesforce_status", lambda oid: {"connected": True})
+    monkeypatch.setattr(
+        salesforce_service,
+        "sf_list_flows",
+        lambda oid: {
+            "ok": True,
+            "data": {
+                "records": [
+                    {"ApiName": "Case_Priority_Routing", "Label": "Case Priority Routing", "TriggerType": "RecordAfterSave", "IsActive": True, "ProcessType": "AutoLaunchedFlow"}
+                ]
+            },
+        },
+    )
+    monkeypatch.setattr(
+        salesforce_service,
+        "sf_search_records",
+        lambda oid, soql: {"ok": True, "data": {"totalSize": 1, "records": [{"Id": "5001", "Owner": {"Name": "High Priority Queue"}}]}},
+    )
+
+    fl = _execute_live_tool(org, "list_salesforce_flows", {"search_term": "case"})
+    assert fl["ok"] is True
+    assert fl["matched_count"] == 1
+    assert fl["flows"][0]["ApiName"] == "Case_Priority_Routing"
+
+    sq = _execute_live_tool(org, "run_salesforce_soql", {"soql": "SELECT Id, Owner.Name FROM Case LIMIT 1"})
+    assert sq["ok"] is True
+    assert sq["records"][0]["Owner"]["Name"] == "High Priority Queue"
+
+    bad = _execute_live_tool(org, "run_salesforce_soql", {"soql": "DELETE FROM Case"})
+    assert bad["ok"] is False
+
+
+
