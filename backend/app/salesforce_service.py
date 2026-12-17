@@ -472,7 +472,9 @@ def sf_update_opportunity_stage(org_id: str, opportunity_id: str, stage_name: st
 _ALLOWED_RECORD_UPDATE_OBJECTS = frozenset({"Contact", "Lead", "Account", "Opportunity", "Case", "Task"})
 _ALLOWED_RECORD_UPDATE_FIELDS = frozenset({
     "Email", "Phone", "MobilePhone", "Title", "Company", "Description",
-    "StageName", "Status", "Priority", "Name", "FirstName", "LastName",
+    "StageName", "Amount", "CloseDate", "NextStep", "Probability",
+    "Status", "Priority", "Subject", "Rating", "Industry",
+    "Name", "FirstName", "LastName",
 })
 
 

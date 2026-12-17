@@ -279,14 +279,21 @@ _LIVE_CALENDAR_TOOLS = [
             ),
             types.FunctionDeclaration(
                 name="update_salesforce_record",
-                description="Step 1 of updating a Salesforce Contact, Lead, or Account field (Email, Phone, MobilePhone, Title, Company). Looks up the record by name or current email, queues the approval-gated update, and returns the matched record + approval_id so you can confirm out loud before applying.",
+                description=(
+                    "Step 1 of updating a Salesforce record (Contact, Lead, Account, Opportunity, or Case). "
+                    "Allowed fields: Contact/Lead/Account (Email, Phone, MobilePhone, Title, Company, Status, Rating, Industry), "
+                    "Opportunity (StageName, Amount, CloseDate, NextStep, Description, Probability), "
+                    "Case (Status, Priority, Subject, Description). "
+                    "Looks up the record by name/email/case number, queues an approval-gated update, and returns the matched record + approval_id so you can confirm out loud before applying. "
+                    "If the user did not specify which Opportunity name, ask them first or call run_salesforce_soql to list recent Opportunities."
+                ),
                 parameters=types.Schema(
                     type="OBJECT",
                     properties={
-                        "object_name": types.Schema(type="STRING", description="Contact, Lead, or Account"),
-                        "lookup_query": types.Schema(type="STRING", description="Customer name or current email to find the record"),
-                        "field_name": types.Schema(type="STRING", description="Field to update: Email, Phone, MobilePhone, Title, or Company"),
-                        "new_value": types.Schema(type="STRING", description="New value for the field"),
+                        "object_name": types.Schema(type="STRING", description="Contact, Lead, Account, Opportunity, or Case"),
+                        "lookup_query": types.Schema(type="STRING", description="Record name, Opportunity name, customer email, or Case number to find the record"),
+                        "field_name": types.Schema(type="STRING", description="Field API name to update (e.g. StageName, Amount, CloseDate, Status, Priority, Email, Phone, MobilePhone, Title, Company, NextStep, Description)"),
+                        "new_value": types.Schema(type="STRING", description="New value for the field (e.g. 'Proposal/Price Quote', 'Needs Analysis', 'Closed Won', '50000', '2026-12-31')"),
                     },
                     required=["object_name", "lookup_query", "field_name", "new_value"],
                 ),
@@ -447,40 +454,140 @@ def _execute_live_tool(org_id: str, name: str, args: dict, actor: str = "system"
         from .salesforce_service import sf_search_records
         from .tool_contracts import normalize_spoken_email
 
-        obj = str((args or {}).get("object_name") or "Contact").strip()
-        if obj not in ("Contact", "Lead", "Account"):
-            return {"ok": False, "error": "object_name must be Contact, Lead, or Account."}
+        obj_raw = str((args or {}).get("object_name") or "Contact").strip()
+        obj_map = {
+            "contact": "Contact",
+            "lead": "Lead",
+            "account": "Account",
+            "opportunity": "Opportunity",
+            "opp": "Opportunity",
+            "case": "Case",
+        }
+        obj = obj_map.get(obj_raw.lower(), obj_raw)
+        if obj not in ("Contact", "Lead", "Account", "Opportunity", "Case"):
+            return {"ok": False, "error": "object_name must be Contact, Lead, Account, Opportunity, or Case."}
         lookup_raw = str((args or {}).get("lookup_query") or "").strip()
-        field_name = str((args or {}).get("field_name") or "").strip()
-        new_val = str((args or {}).get("new_value") or "").strip()
-        if field_name.lower() == "email":
-            field_name = "Email"
-            new_val = normalize_spoken_email(new_val)
+        field_raw = str((args or {}).get("field_name") or "").strip()
+        field_map = {
+            "email": "Email",
+            "phone": "Phone",
+            "mobilephone": "MobilePhone",
+            "mobile": "MobilePhone",
+            "title": "Title",
+            "company": "Company",
+            "stagename": "StageName",
+            "stage": "StageName",
+            "stage_name": "StageName",
+            "amount": "Amount",
+            "closedate": "CloseDate",
+            "close_date": "CloseDate",
+            "nextstep": "NextStep",
+            "next_step": "NextStep",
+            "description": "Description",
+            "probability": "Probability",
+            "status": "Status",
+            "priority": "Priority",
+            "subject": "Subject",
+            "rating": "Rating",
+            "industry": "Industry",
+        }
+        field_name = field_map.get(field_raw.lower().replace(" ", ""), field_raw)
+        new_val_str = str((args or {}).get("new_value") or "").strip()
+        allowed_fields = {
+            "Contact": ("Email", "Phone", "MobilePhone", "Title", "Description"),
+            "Lead": ("Email", "Phone", "MobilePhone", "Title", "Company", "Status", "Rating", "Industry", "Description"),
+            "Account": ("Phone", "Industry", "Rating", "Description"),
+            "Opportunity": ("StageName", "Amount", "CloseDate", "NextStep", "Description", "Probability"),
+            "Case": ("Status", "Priority", "Subject", "Description"),
+        }
+        if field_name not in allowed_fields[obj]:
+            return {"ok": False, "error": f"Allowed fields for {obj}: {', '.join(allowed_fields[obj])}."}
+        if not lookup_raw or not new_val_str:
+            return {"ok": False, "error": "lookup_query and new_value are required."}
+
+        new_val: Any = new_val_str
+        if field_name == "Email":
+            new_val = normalize_spoken_email(new_val_str)
             if "@" not in new_val or "." not in new_val.split("@")[-1]:
                 return {"ok": False, "error": f"'{new_val}' does not look like a valid email address. Please confirm the exact spelling."}
-        if field_name not in ("Email", "Phone", "MobilePhone", "Title", "Company"):
-            return {"ok": False, "error": "Allowed fields: Email, Phone, MobilePhone, Title, Company."}
-        if not lookup_raw or not new_val:
-            return {"ok": False, "error": "lookup_query and new_value are required."}
+        elif field_name == "StageName":
+            stage_aliases = {
+                "prospecting": "Prospecting",
+                "qualification": "Qualification",
+                "qualified": "Qualification",
+                "needsanalysis": "Needs Analysis",
+                "needanalysis": "Needs Analysis",
+                "valueproposition": "Value Proposition",
+                "iddm": "Id. Decision Makers",
+                "iddecisionmakers": "Id. Decision Makers",
+                "perceptionanalysis": "Perception Analysis",
+                "proposal": "Proposal/Price Quote",
+                "propose": "Proposal/Price Quote",
+                "pricequote": "Proposal/Price Quote",
+                "proposalpricequote": "Proposal/Price Quote",
+                "negotiation": "Negotiation/Review",
+                "negotiationreview": "Negotiation/Review",
+                "closedwon": "Closed Won",
+                "won": "Closed Won",
+                "closedlost": "Closed Lost",
+                "lost": "Closed Lost",
+            }
+            norm_stage = _re.sub(r"[^a-z]", "", new_val_str.lower())
+            new_val = stage_aliases.get(norm_stage, new_val_str)
+        elif field_name in ("Amount", "Probability"):
+            num_clean = _re.sub(r"[^0-9.]", "", new_val_str)
+            try:
+                new_val = float(num_clean) if field_name == "Amount" else int(round(float(num_clean)))
+            except Exception:
+                return {"ok": False, "error": f"'{new_val_str}' is not a valid number for {field_name}."}
 
         norm_email_q = normalize_spoken_email(lookup_raw) if ("@" in lookup_raw or "at the" in lookup_raw.lower()) else ""
         safe_q = _re.sub(r"[^A-Za-z0-9 ._@+-]", "", norm_email_q or lookup_raw).strip()[:60]
-        fields_sel = "Id, Name, Phone" if obj == "Account" else "Id, Name, Email, Phone, MobilePhone, Title"
-        if "@" in safe_q and obj != "Account":
-            soql = f"SELECT {fields_sel} FROM {obj} WHERE Email = '{safe_q}' LIMIT 5"
-        else:
+        if obj == "Opportunity":
+            fields_sel = "Id, Name, StageName, Amount, CloseDate, NextStep, Probability"
+            soql = f"SELECT {fields_sel} FROM Opportunity WHERE Name LIKE '%{safe_q}%' ORDER BY LastModifiedDate DESC LIMIT 5"
+        elif obj == "Case":
+            fields_sel = "Id, CaseNumber, Subject, Status, Priority"
+            soql = f"SELECT {fields_sel} FROM Case WHERE CaseNumber LIKE '%{safe_q}%' OR Subject LIKE '%{safe_q}%' ORDER BY LastModifiedDate DESC LIMIT 5"
+        elif obj == "Account":
+            fields_sel = "Id, Name, Phone, Industry, Rating"
             token_q = safe_q.split()[0] if safe_q else ""
-            soql = f"SELECT {fields_sel} FROM {obj} WHERE Name LIKE '%{token_q}%' LIMIT 5"
+            soql = f"SELECT {fields_sel} FROM Account WHERE Name LIKE '%{token_q}%' LIMIT 5"
+        else:
+            fields_sel = "Id, Name, Email, Phone, MobilePhone, Title" + (", Company, Status, Rating, Industry" if obj == "Lead" else "")
+            if "@" in safe_q:
+                soql = f"SELECT {fields_sel} FROM {obj} WHERE Email = '{safe_q}' LIMIT 5"
+            else:
+                token_q = safe_q.split()[0] if safe_q else ""
+                soql = f"SELECT {fields_sel} FROM {obj} WHERE Name LIKE '%{token_q}%' LIMIT 5"
         qres = sf_search_records(org_id, soql)
         if not qres.get("ok"):
             return {"ok": False, "error": str(qres.get("error") or "Salesforce lookup failed.")}
         recs = (qres.get("data") or {}).get("records") or []
         if not recs:
-            return {"ok": False, "error": f"No {obj} found matching '{safe_q}'. Ask the user to confirm the exact name or email."}
+            # If user used a generic phrase like "the opportunity", try listing the top 5 recent records
+            fallback_soql = (
+                f"SELECT {fields_sel} FROM {obj} ORDER BY LastModifiedDate DESC LIMIT 5"
+                if obj in ("Opportunity", "Case")
+                else ""
+            )
+            recent_list = []
+            if fallback_soql:
+                fr = sf_search_records(org_id, fallback_soql)
+                if fr.get("ok"):
+                    recent_list = [
+                        {"id": r.get("Id"), "name": r.get("Name") or r.get("CaseNumber"), "stage_or_status": r.get("StageName") or r.get("Status")}
+                        for r in ((fr.get("data") or {}).get("records") or [])
+                    ]
+            return {
+                "ok": False,
+                "error": f"No {obj} found matching '{safe_q}'. Ask the user to confirm the exact name.",
+                "recent_records": recent_list,
+            }
         rec = recs[0]
         rid = str(rec.get("Id") or "")
-        rname = str(rec.get("Name") or safe_q)
-        old_val = str(rec.get(field_name) or "(empty)")
+        rname = str(rec.get("Name") or rec.get("CaseNumber") or safe_q)
+        old_val = str(rec.get(field_name) if rec.get(field_name) is not None else "(empty)")
         ap = propose_enterprise_write(
             org_id,
             system_key="salesforce",
